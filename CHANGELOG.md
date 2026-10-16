@@ -2,6 +2,20 @@
 
 ---
 
+## 2026-10-16 （研究：同產業集中度上限——否決；附帶新增官方產業別資料）
+
+### feat: 官方產業別（`ingestion/stock_industry.py`、`data/stock_industry.json`）——只給研究與顯示用
+
+- 來源全部是 TWSE／TPEX openapi JSON：上市／上櫃／興櫃／公開發行四份公司基本資料給 2 碼產業代碼，兩份名稱版基本資料用公司代號 join 出代碼 → 中文名。板別優先序 TSE > OTC > 興櫃 > 公開發行。
+- 快取 `data/stock_industry.json`（進版控，純 ASCII、一檔一行、原子寫入）；`python -m ingestion.stock_industry --force` 重建，30 天內不重抓；任一必要來源失敗保留上次的好資料並 exit 1。`config/settings.py` 新增 `STOCK_INDUSTRY_FILE`。
+- **掃描器、分析器、投組模組都不讀它**（`tests/test_stock_industry.py` 16 條裡有一條就是檢查這件事）。策略碼、`STRATEGY_VERSION` 沒動。
+
+### research: 同產業同時在倉上限 k = 1／2／3（`docs/BACKTEST_LOG.md` O 節）：否決
+
+- 在 M.4 的嚴格格數帳 + 一檔一部位之上再加「同產業在倉 ≥ k 不進」，3／5／8 格、REC／OLD、120 次帶狀、30 次標籤打亂對照：18 格全不過事前門檻。擋下的是族群動能的跟隨單（67～80% 勝、平均 +3～+9），回撤沒有變淺（OLD 反而更深）；最深的回撤是慢跌時的薄倉，上限碰不到。腳本 `archive/research/sandbox_r5_industry_cap.py`。
+
+---
+
 ## 2026-10-09 （擁有者：「繼續優化，要確定每一個編碼都有依照我們設定的去執行」→ 逐碼符合度稽核＋故障注入）
 
 做法：把每一條設定的規則（買進閘門、出場參數、欄位恆等式、資料來源）逐一對照實際程式與已發布檔案，再對每個讀檔／讀行情的入口做故障注入

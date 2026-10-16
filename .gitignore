@@ -11,6 +11,9 @@ data/*
 # or a fill cannot appear in it by construction. The ledger DATABASE that could
 # hold those stays ignored above.
 !data/recommendations.json
+# The official industry table is public data and tiny; research reads it
+# from git (ingestion/stock_industry.py, refreshed by hand).
+!data/stock_industry.json
 
 __pycache__/
 *.pyc
