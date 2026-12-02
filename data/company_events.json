@@ -2446,17 +2446,17 @@
     }
   },
   "sources": {
-    "conf_mops_otc": {"as_of":"2026-11-20","attempted_at":"2026-12-02 15:09","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-20 00:01","ok":false,"optional":true,"rows":237,"stale":true},
-    "conf_mops_tse": {"as_of":"2026-11-30","attempted_at":"2026-12-02 15:09","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-30 16:18","ok":false,"optional":true,"rows":638,"stale":false},
+    "conf_mops_otc": {"as_of":"2026-11-20","attempted_at":"2026-12-02 15:47","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-20 00:01","ok":false,"optional":true,"rows":237,"stale":true},
+    "conf_mops_tse": {"as_of":"2026-11-30","attempted_at":"2026-12-02 15:47","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-30 16:18","ok":false,"optional":true,"rows":638,"stale":false},
     "exdiv_otc": {"as_of":"2026-12-02","attempted_at":"2026-12-02 11:24","error":null,"fetched_at":"2026-12-02 11:24","ok":true,"optional":false,"rows":21,"stale":false},
     "exdiv_tse": {"as_of":"2026-12-02","attempted_at":"2026-12-02 11:24","error":null,"fetched_at":"2026-12-02 11:24","ok":true,"optional":false,"rows":61,"stale":false},
-    "news_otc": {"as_of":"2026-12-01","attempted_at":"2026-12-02 15:09","error":null,"fetched_at":"2026-12-02 15:09","ok":true,"optional":false,"rows":20,"stale":false},
-    "news_tse": {"as_of":"2026-12-01","attempted_at":"2026-12-02 15:09","error":null,"fetched_at":"2026-12-02 15:09","ok":true,"optional":false,"rows":35,"stale":false},
-    "revenue_mops_otc": {"as_of":"2026-11-10","attempted_at":"2026-12-02 15:09","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-30 18:46","ok":false,"optional":true,"rows":0,"stale":false},
-    "revenue_mops_tse": {"as_of":"2026-11-11","attempted_at":"2026-12-02 15:09","error":"SSLError: HTTPSConnectionPool(host='mopsov.twse.com.tw', port=443): Max retries exceeded with url: /nas/t21/sii/t21sc03_115_11_0.h","fetched_at":"2026-11-30 18:46","ok":false,"optional":true,"rows":0,"stale":false},
+    "news_otc": {"as_of":"2026-12-01","attempted_at":"2026-12-02 15:47","error":null,"fetched_at":"2026-12-02 15:47","ok":true,"optional":false,"rows":20,"stale":false},
+    "news_tse": {"as_of":"2026-12-01","attempted_at":"2026-12-02 15:47","error":null,"fetched_at":"2026-12-02 15:47","ok":true,"optional":false,"rows":35,"stale":false},
+    "revenue_mops_otc": {"as_of":"2026-11-10","attempted_at":"2026-12-02 15:47","error":"RuntimeError: host unreachable earlier this run","fetched_at":"2026-11-30 18:46","ok":false,"optional":true,"rows":0,"stale":false},
+    "revenue_mops_tse": {"as_of":"2026-11-11","attempted_at":"2026-12-02 15:47","error":"SSLError: HTTPSConnectionPool(host='mopsov.twse.com.tw', port=443): Max retries exceeded with url: /nas/t21/sii/t21sc03_115_11_0.h","fetched_at":"2026-11-30 18:46","ok":false,"optional":true,"rows":0,"stale":false},
     "revenue_otc": {"as_of":"2026-11-17","attempted_at":"2026-12-02 11:24","error":null,"fetched_at":"2026-12-02 11:24","ok":true,"optional":false,"rows":898,"stale":false},
     "revenue_tse": {"as_of":"2026-11-17","attempted_at":"2026-12-02 11:24","error":null,"fetched_at":"2026-12-02 11:24","ok":true,"optional":false,"rows":1091,"stale":false}
   },
-  "updated_at": "2026-12-02 15:09",
+  "updated_at": "2026-12-02 15:47",
   "version": 1
 }
