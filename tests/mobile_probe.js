@@ -11,7 +11,7 @@
 //
 //     node tests/mobile_probe.js                       (run from anywhere)
 //     node tests/mobile_probe.js --fee-grid <cases.json> --plan-grid <plan.json>
-//                                --trade-grid <trade.json>
+//                                --trade-grid <trade.json> --crash-grid <crash.json>
 //
 // --fee-grid adds section F: every [schedule, considerationCents, feeCents,
 // taxCents] case (computed by portfolio/money.py FeeSchedule in the Python
@@ -26,6 +26,15 @@
 // portfolio.sync._outcome) with the owner's-fills reconciliation cases; the
 // phone must print exactly the numbers the backend wrote (tests/test_mobile_trade_record.py).
 // Section O needs no grid: it runs the same checks on frozen backend records.
+//
+// --crash-grid adds the grid half of section Q: meta.crash blocks built by the
+// BACKEND (scanner/crash_signal.build on the Nov-2026 TAIEX closes and synthetic
+// series, tests/test_mobile_crash.py). Each is dropped into the live payload; the
+// overview card must appear exactly for triggered / active / done, print the
+// backend's dates and session count, and leave every other byte of the
+// overview and the picks page untouched (display only). Section Q's first half
+// needs no grid: a payload without meta.crash, or with a malformed one, shows
+// no card and the research line says it was not provided.
 //
 // Payloads:
 //   old   tests/fixtures/mobile/scan_2026-09-23.json -- the 09-23 publish
@@ -54,6 +63,9 @@ const PLAN_AT = process.argv.indexOf("--plan-grid");
 const PLAN_GRID = PLAN_AT > 0 ? process.argv[PLAN_AT + 1] : null;
 const TRADE_AT = process.argv.indexOf("--trade-grid");
 const TRADE_GRID = TRADE_AT > 0 ? process.argv[TRADE_AT + 1] : null;
+const CRASH_AT = process.argv.indexOf("--crash-grid");
+const CRASH_GRID = CRASH_AT > 0 ? process.argv[CRASH_AT + 1] : null;
+let crashCases = 0;
 let gridCases = 0;
 let planCases = 0;
 let tradeCases = 0;
@@ -1557,8 +1569,98 @@ async function main() {
     }
   }
 
+  // --- Q. the crash-entry sleeve card (meta.crash, 2026-12-06) ---------------
+  // A separate strategy, display only. Without meta.crash nothing changes; with
+  // it the card shows only for triggered / active / done and nothing else on
+  // the overview or the picks page moves.
+  {
+    const JUNKQ = /NaN|undefined|\[object|\bnull\b/;
+    const CARD_RE = /<div class="sec crash" data-crash="[^"]*">[\s\S]*?<\/details><\/div>/;
+    const base = await boot(LIVE);
+    const basePages = renderAll(base);
+    ok("Q the live 10-07 payload has no meta.crash", LIVE.meta.crash === undefined);
+    ok("Q no meta.crash: no card on the overview", !basePages.today.includes('class="sec crash"'));
+    ok("Q no meta.crash: the research line says not provided",
+       basePages.research.includes("股災訊號（另一套策略）") && basePages.research.includes("本次掃描未提供（舊版資料）"));
+    {
+      const env = await boot(OLD);
+      const pages = renderAll(env);
+      ok("Q old 09-23 payload: no card, research line not provided",
+         !pages.today.includes('class="sec crash"') && pages.research.includes("本次掃描未提供（舊版資料）"));
+    }
+    for (const [name, bad] of [["a string", "active"], ["a number state", { state: 5 }], ["null", null],
+                               ["an array", ["active"]]]) {
+      const p = JSON.parse(JSON.stringify(LIVE));
+      p.meta.crash = bad;
+      let pages = null, err = null;
+      try { pages = renderAll(await boot(p)); } catch (e) { err = e; }
+      ok("Q malformed meta.crash (" + name + ") renders", !err, err && err.stack);
+      if (pages) {
+        ok("Q malformed meta.crash (" + name + ") shows no card", !pages.today.includes('class="sec crash"'));
+        ok("Q malformed meta.crash (" + name + ") leaves the overview as it was", pages.today === basePages.today);
+      }
+    }
+    // a hand-made active block with every optional field missing: placeholders, no junk
+    {
+      const html = base.YT.crashCardHtml({ crash: { state: "active" } });
+      ok("Q a bare active block still draws a card", html.includes('data-crash="active"'), html.slice(0, 120));
+      ok("Q a bare active block prints no junk", !JUNKQ.test(html), (html.match(JUNKQ) || [])[0]);
+      ok("Q the bare card still says it is not a scanner buy", html.includes("不是掃描器的買進訊號") && html.includes("不設停損"));
+      ok("Q idle and unknown draw nothing",
+         base.YT.crashCardHtml({ crash: { state: "idle" } }) === "" && base.YT.crashCardHtml({ crash: { state: "unknown" } }) === "");
+      ok("Q the unknown line says it does not judge",
+         base.YT.crashLineText({ crash: { state: "unknown", as_of_date: "2026-12-03" } }).startsWith("不判斷"));
+    }
+    if (CRASH_GRID) {
+      const grid = JSON.parse(fs.readFileSync(CRASH_GRID, "utf8"));
+      const seen = new Set();
+      for (const c of grid.cases) {
+        const tag = "Q " + c.name;
+        const cr = c.crash;
+        seen.add(cr.state);
+        const p = JSON.parse(JSON.stringify(LIVE));
+        p.meta.crash = cr;
+        let pages = null, err = null, env = null;
+        try { env = await boot(p); pages = renderAll(env); } catch (e) { err = e; }
+        ok(tag + ": every page renders", !err, err && err.stack);
+        if (!pages) continue;
+        const shows = ["triggered", "active", "done"].includes(cr.state);
+        const m = CARD_RE.exec(pages.today);
+        ok(tag + ": card shown exactly for triggered / active / done", Boolean(m) === shows, cr.state);
+        ok(tag + ": card matches the expectation", shows === c.expect.card, [shows, c.expect.card]);
+        ok(tag + ": the overview minus the card is the overview without meta.crash",
+           pages.today.replace(CARD_RE, "") === basePages.today);
+        ok(tag + ": the picks page is untouched", pages.picks === basePages.picks);
+        ok(tag + ": the positions page is untouched", pages.positions === basePages.positions);
+        const line = env.YT.crashLineText(p.meta);
+        ok(tag + ": the research page carries the line", pages.research.includes(line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")), line);
+        ok(tag + ": the research line is free of junk", !JUNKQ.test(line), line);
+        for (const want of c.expect.line_has || []) ok(tag + ": research line has " + want, line.includes(want), line);
+        if (!m) continue;
+        const card = m[0];
+        ok(tag + ": data-crash is the backend state", card.includes('data-crash="' + cr.state + '"'));
+        ok(tag + ": card is free of junk", !JUNKQ.test(card), (card.match(JUNKQ) || [])[0]);
+        ok(tag + ": card carries the backend's not-a-buy text", card.includes(cr.text.not_a_buy));
+        ok(tag + ": card says no stop and size it to lose", card.includes("不設停損") && card.includes("全賠了也不痛"));
+        ok(tag + ": card sits after the regime and before the strategy card",
+           pages.today.indexOf(card) > pages.today.indexOf(LIVE.meta.regime.text) &&
+           pages.today.indexOf("帳本實際") > pages.today.indexOf(card));
+        for (const want of c.expect.card_has || []) ok(tag + ": card has " + want, card.includes(want), card.slice(0, 400));
+        for (const lim of cr.text.limits) ok(tag + ": card lists the limit " + lim.slice(0, 12), card.includes(lim));
+        ok(tag + ": the reference table has the three triggers",
+           card.includes(cr.text.triggers.r1) && card.includes(cr.text.triggers.r5) && card.includes(cr.text.triggers.r20));
+        ok(tag + ": the unpublished hold-40 cell of r1 is a dash", /<td>[^<]*<\/td><td>4 次<\/td><td>94% \/ \+12\.9%<\/td><td>—<\/td>/.test(card),
+           (card.match(/<tr><td>[^<]*<\/td><td>4 次[\s\S]*?<\/tr>/) || [])[0]);
+      }
+      for (const st of ["unknown", "idle", "triggered", "active", "done"])
+        ok("Q the backend grid covers " + st, seen.has(st));
+      crashCases = grid.cases.length;
+    }
+  }
+
   const out = { pass, fail: failures.length, failures, grid_cases: gridCases, plan_cases: planCases,
-                trade_cases: tradeCases, recon_cases: reconCases };
+                trade_cases: tradeCases, recon_cases: reconCases,
+                crash_cases: crashCases };
   console.log(JSON.stringify(out, null, 1));
   process.exit(failures.length ? 1 : 0);
 }

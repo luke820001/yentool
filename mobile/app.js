@@ -2385,6 +2385,7 @@ function renderToday() {
       `${esc(reg.text)}${reg.asOf ? esc(` · 判定資料日 ${reg.asOf}`) : ""}</div>` +
       (m.regime && m.regime.text ? `<div class="hint">${esc(m.regime.text)}</div>` : "") +
     `</div>` +
+    crashCardHtml(m) +
     strategyCardHtml();
 }
 
@@ -3971,6 +3972,111 @@ function reportSourcesText(rs) {
   }).join("｜");
 }
 
+// --- crash-entry sleeve (meta.crash, scanner/crash_signal.py, 2026-12-06) ---
+// A SEPARATE strategy with separate capital (docs/STRATEGY.md section 4):
+// after a deep TAIEX drop, a mega-cap basket bought the day after the first
+// TAIEX up-day and held 40 sessions with no stop. Display only: nothing here
+// feeds the buy verdict or any badge. Shown on the overview only while an episode
+// is triggered / active / just done; idle and unknown stay off the overview
+// (one line on the research page). A payload without meta.crash (an older
+// publish, a cached copy) renders exactly as before.
+const CRASH_TRIGGER_TEXT = { r1: "單日 ≤ −5%", r5: "5 日 ≤ −7%", r20: "20 日 ≤ −10%" };
+const CRASH_HOLD_TEXT = { hold20: "抱 20 天", hold40: "抱 40 天", hold60: "抱 60 天" };
+const CRASH_TIMING_TEXT = { next_day: "觸發隔天就進", wait_2_days: "等 2 天再進", first_up_day: "等大盤第一根上漲日" };
+const CRASH_DEFAULT_LIMITS = [
+  "6 年只有 6–7 次深觸發，樣本很少。",
+  "籃子 9 檔高度連動，同一次股災買進算同一注。",
+  "不設停損：風控只能靠倉位大小。",
+  "資金跟掃描器分開，倉位上限是「全賠了也不痛」。",
+];
+
+function crashBlock(m) {
+  const c = m && m.crash;
+  return c && typeof c === "object" && typeof c.state === "string" ? c : null;
+}
+
+function crashTriggerLabel(c, k) {
+  const t = (c.text && c.text.triggers) || {};
+  return t[k] || CRASH_TRIGGER_TEXT[k] || k;
+}
+
+// One line for the research page (any state, including absent).
+function crashLineText(m) {
+  const c = crashBlock(m);
+  if (!c) return "本次掃描未提供（舊版資料）";
+  if (c.state === "unknown") return `不判斷：大盤資料讀不到或不是當日的（資料日 ${c.as_of_date || "未知"}）`;
+  const r = c.readouts || {};
+  const read = ["r1", "r5", "r20"].map((k) =>
+    `${k === "r1" ? "單日" : k === "r5" ? "5日" : "20日"} ${fmt(r[k], 2, "%")}`).join("、");
+  const label = { idle: "沒有深觸發", triggered: "深觸發已亮，等第一根上漲日",
+                  active: "持有期進行中", done: "上次持有期已結束" }[c.state] || c.state;
+  return `${label}｜${read}｜資料日 ${c.as_of_date || "?"}`;
+}
+
+function crashRefTableHtml(c) {
+  const ref = c.reference || {};
+  const rows = Array.isArray(ref.rows) ? ref.rows : [];
+  if (!rows.length) return "";
+  const cell = (x) => (x && typeof x === "object" ? `${esc(x.win)}% / ${fmtSigned(x.mean, 1, "%")}` : "—");
+  const body = rows.map((r) =>
+    `<tr><td>${esc(crashTriggerLabel(c, r.trigger))}</td><td>${esc(r.episodes)} 次</td>` +
+    `<td>${cell(r.hold20)}</td><td>${cell(r.hold40)}</td><td>${cell(r.hold60)}</td></tr>`).join("");
+  const timing = Array.isArray(ref.timing_hold20) && ref.timing_hold20.length
+    ? `<div class="hint">進場時機（淺觸發事件、抱 20 天）：${ref.timing_hold20.map((t) =>
+        `${esc(CRASH_TIMING_TEXT[t.entry] || t.entry)} ${esc(t.win)}% / ${esc(fmtSigned(t.mean, 2, "%"))}`).join("；")}</div>`
+    : "";
+  const s = ref.stop15;
+  const stop = s ? `<div class="hint">加 −15% 停損（抱 40 天）：勝率 ${esc(s.win_from)}% → ${esc(s.win_to)}%、平均 ${
+    esc(fmtSigned(s.mean_from, 1, "%"))} → ${esc(fmtSigned(s.mean_to, 1, "%"))}，所以這艙不設停損。</div>` : "";
+  return `<table class="tbl"><thead><tr><th>觸發</th><th>6 年次數</th><th>${CRASH_HOLD_TEXT.hold20}</th>` +
+    `<th>${CRASH_HOLD_TEXT.hold40}</th><th>${CRASH_HOLD_TEXT.hold60}</th></tr></thead><tbody>${body}</tbody></table>` +
+    `<div class="hint">歷史回測：龍頭籃子 ${esc((ref.basket || []).join(" "))}，勝率 / 平均報酬，不設停損（${esc(ref.source || "docs/STRATEGY.md §4")}）。「—」= 該格沒有公布。</div>` +
+    timing + stop;
+}
+
+// The overview card: "" unless an episode is triggered / active / just done.
+function crashCardHtml(m) {
+  const c = crashBlock(m);
+  if (!c || !["triggered", "active", "done"].includes(c.state)) return "";
+  const ep = c.episode && typeof c.episode === "object" ? c.episode : {};
+  const hold = (c.rules && c.rules.hold) || ep.hold_sessions || 40;
+  const t = c.text || {};
+  let status;
+  if (c.state === "triggered") {
+    status = `深觸發已亮（起點 ${esc(ep.start_date || "?")}）。<b>等大盤第一根上漲日</b>（收盤 &gt; 昨收）才是進場參考日，不是今天。`;
+  } else if (c.state === "active") {
+    status = `進場參考日 <b>${esc(ep.entry_date || "?")}</b>（大盤收盤 ${esc(fmt(ep.entry_close, 1))}，籃子是隔天開盤買）｜` +
+      `<b>第 ${esc(ep.session)} / ${esc(hold)} 個交易日</b>｜大盤自進場參考日 ${esc(fmtSigned(ep.since_entry_pct, 2, "%"))}｜` +
+      `期間最低收盤 ${esc(fmt(ep.low_close, 1))}（${esc(ep.low_date || "?")}）`;
+  } else if (ep.end_reason === "no_up_day") {
+    status = `上次股災（起點 ${esc(ep.start_date || "?")}）在觀察期內沒有出現上漲日，沒有進場參考日。`;
+  } else {
+    status = `上次股災（進場參考日 ${esc(ep.entry_date || "?")}）的 ${esc(hold)} 日持有期已於 ${esc(ep.hold_end_date || "?")} 結束` +
+      `（期間大盤 ${esc(fmtSigned(ep.since_entry_pct, 2, "%"))}）。`;
+  }
+  const trig = Array.isArray(ep.triggers) && ep.triggers.length
+    ? `<ul class="pending">${ep.triggers.map((x) =>
+        `<li>${esc(crashTriggerLabel(c, x.kind))}：${esc(x.first_date)} 首次（${esc(fmt(x.first_pct, 2, "%"))}）` +
+        (x.days > 1 ? `，至 ${esc(x.last_date)} 共 ${esc(x.days)} 天，最深 ${esc(fmt(x.worst_pct, 2, "%"))}（${esc(x.worst_date)}）` : "") +
+        `</li>`).join("")}</ul>`
+    : "";
+  const r = c.readouts || {};
+  const th = c.thresholds || {};
+  const today = ["r1", "r5", "r20"].map((k) =>
+    `${k === "r1" ? "單日" : k === "r5" ? "5日" : "20日"} ${fmt(r[k], 2, "%")}（門檻 ${fmt(th[k], 0, "%")}）`).join("｜");
+  const limits = Array.isArray(t.limits) && t.limits.length ? t.limits : CRASH_DEFAULT_LIMITS;
+  return `<div class="sec crash" data-crash="${esc(c.state)}"><h2>${esc(t.title || "股災抄底艙（另一套策略，資金分開）")}</h2>` +
+    `<div class="notice err"><b>${esc(t.not_a_buy || "這不是掃描器的買進訊號：是另一套策略，要用跟掃描器分開的資金。")}</b>` +
+    `<br>不設停損、只根據 6–7 次歷史事件，倉位上限是「全賠了也不痛」。</div>` +
+    `<div class="notice warn">${status}</div>` +
+    trig +
+    `<div class="hint">最新大盤：${esc(today)}｜資料日 ${esc(c.as_of_date || "?")}</div>` +
+    `<details class="strategy red"><summary>歷史勝率與限制</summary><div class="strategy-body">` +
+      crashRefTableHtml(c) +
+      `<ul class="pending">${limits.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` +
+    `</div></details></div>`;
+}
+
 // The buy form's share hint: the suggestion, never a pre-filled value.
 function buyQtyHint(row) {
   const base = "1 張 = 1,000 股；零股請直接填股數";
@@ -4985,6 +5091,7 @@ function renderResearch() {
       drow("判定資料日", esc(reg.as_of_date || "未提供")) +
       drow("判定是否為最新", reg.is_current === false ? "否（不視為順風）" : reg.is_current === true ? "是" : "未提供") +
       drow("說明", esc(reg.text || "-")) +
+      drow("股災訊號（另一套策略）", esc(crashLineText(m))) +
     `</div>` +
     `<div class="sec"><h2>交易日曆</h2>${calBlock}</div>` +
     `<div class="sec"><h2>掃描品質欄位</h2>${quality}</div>` +
@@ -5852,4 +5959,6 @@ window.YT = {
   reconcileTrade, reconcileHtml, sessionGap, gapText, recExecsFor, recCalendars, recPath, pathTableHtml,
   tnum, tint, tdate, trStatusText, trReasonText, loadRecs, ensureRecs,
   TR_BASIS_TEXT, TR_STATUS_TEXT, TR_ISSUE_TEXT, TR_RECORDS_KEPT,
+  // 2026-12-06 crash-entry sleeve readout (tests/mobile_probe.js section Q)
+  crashCardHtml, crashLineText,
 };
