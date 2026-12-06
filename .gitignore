@@ -1,4 +1,5 @@
 .env
+tmp/pdfs/
 
 # data/* rather than data/ so the one file below can be re-included. Git cannot
 # un-ignore a file whose PARENT DIRECTORY is excluded, and `git add -f` is not a
