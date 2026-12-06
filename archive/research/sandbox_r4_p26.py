@@ -353,14 +353,28 @@ def print_table(title, tab, order):
 def dose_response(d0):
     """Do the four known buckets order the same way in both windows?
     Spearman rho of YoY vs ret (known YoY only) per window, and the
-    bucket-index slope sign of win and mean."""
-    from scipy.stats import spearmanr
+    bucket-index slope sign of win and mean.
+
+    rho is the Pearson correlation of average ranks (the same value as
+    scipy's spearmanr). scipy is NOT a project dependency (CI does not
+    install it): its p-value is printed when scipy happens to be installed,
+    NaN otherwise."""
+    try:
+        from scipy.stats import spearmanr
+    except ImportError:
+        spearmanr = None
     out = {}
     known = [b for b in BUCKETS if b != "missing"]
     for w in c.WINDOWS:
         bw = d0[c.wmask(d0, w)]
         k = bw[bw["bucket"] != "missing"]
-        rho, p = spearmanr(k["yoy"], k["ret"]) if len(k) > 5 else (np.nan, np.nan)
+        rho, p = np.nan, np.nan
+        if len(k) > 5:
+            # Pearson of average ranks; Series.corr(method="spearman") itself
+            # imports scipy, so rank first.
+            rho = float(k["yoy"].astype(float).rank().corr(k["ret"].astype(float).rank()))
+            if spearmanr is not None:
+                p = float(spearmanr(k["yoy"], k["ret"])[1])
         wins = [c.stats(k[k["bucket"] == b])["win"] for b in known]
         means = [c.stats(k[k["bucket"] == b])["mean"] for b in known]
         x = np.arange(len(known), dtype=float)

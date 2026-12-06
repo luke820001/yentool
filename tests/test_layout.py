@@ -39,6 +39,31 @@ def _project_imports(path):
     return found & PROJECT_PACKAGES
 
 
+_IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError"}
+
+
+def _optional_import_nodes(tree):
+    """Import nodes in the body of a `try:` whose handler catches ImportError /
+    ModuleNotFoundError: the script declares it runs without them (e.g. scipy,
+    which only adds a p-value and is not a project dependency)."""
+    optional = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        caught = set()
+        for h in node.handlers:
+            for t in (h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]):
+                if isinstance(t, ast.Name):
+                    caught.add(t.id)
+        if not caught & _IMPORT_ERRORS:
+            continue
+        for stmt in node.body:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                    optional.add(id(sub))
+    return optional
+
+
 class TestToolsAreRunnable(unittest.TestCase):
     """tools/ holds maintenance scripts the owner runs by hand from the root."""
 
@@ -80,6 +105,11 @@ class TestArchivedScriptsResolve(unittest.TestCase):
     puts BOTH the repo root (for scanner.*) and the script's own directory (for
     sibling `from eval_prelaunch_overlays import ...`) on the path. This test
     pins that the documented invocation is still sufficient.
+
+    Only requirements.txt is installed in CI. A third-party import outside
+    it must sit in `try: ... except ImportError:` with a fallback, which this
+    test treats as optional (2026-12-06: sandbox_r4_p26.py's scipy import
+    kept tests.yml red from 10-08 because this PC has scipy and CI does not).
     """
 
     def test_all_imports_resolve_under_the_documented_invocation(self):
@@ -94,7 +124,10 @@ class TestArchivedScriptsResolve(unittest.TestCase):
         for script in scripts:
             tree = ast.parse(script.read_text(encoding="utf-8"), str(script))
             mods = set()
+            optional = _optional_import_nodes(tree)
             for node in ast.walk(tree):
+                if id(node) in optional:
+                    continue          # guarded by except ImportError
                 if isinstance(node, ast.Import):
                     mods.update(a.name.split(".")[0] for a in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 \
@@ -111,6 +144,20 @@ class TestArchivedScriptsResolve(unittest.TestCase):
 
         self.assertEqual(unresolved, [],
                          "archived scripts have unresolvable imports")
+
+    def test_only_import_error_guards_make_an_import_optional(self):
+        src = ("try:\n    import aaa\nexcept ImportError:\n    aaa = None\n"
+               "try:\n    from bbb import x\nexcept (ValueError, ModuleNotFoundError):\n    x = 1\n"
+               "try:\n    import ccc\nexcept ValueError:\n    pass\n"
+               "def f():\n    import ddd\n")
+        tree = ast.parse(src)
+        optional = _optional_import_nodes(tree)
+        names = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and id(node) not in optional:
+                names.add(node.module if isinstance(node, ast.ImportFrom)
+                          else node.names[0].name)
+        self.assertEqual(names, {"ccc", "ddd"})   # a lazy import is NOT optional
 
     def test_archive_has_no_init_so_sibling_imports_keep_working(self):
         """An __init__.py would invite `python -m archive.research.x`, under
