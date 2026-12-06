@@ -906,7 +906,7 @@ class ScannerApp(tk.Tk):
             width=34, font=(FONT, 11), style="Mode.TCombobox")
         self._mode_combo.pack(side=tk.LEFT)
         self._mode_combo.bind("<<ComboboxSelected>>",
-                              lambda e: self._update_rule_banner())
+                              lambda e: self._on_mode_selected())
 
         # OTC-only display filter. Ledger evidence (docs/EVAL_PLAYBOOK.md):
         # the prelaunch alpha is concentrated in OTC names (the full adoption gate
@@ -1206,11 +1206,18 @@ class ScannerApp(tk.Tk):
             self._render_result()
 
     def _update_rule_banner(self):
-        """Show the validated entry/stop/exit card for the selected mode."""
-        text, tone = MODE_RULE_CARDS.get(self._resolve_selected_mode(),
+        """Keep the rule card aligned with visible results, or the next run."""
+        mode = (self._view_mode() if self._last_result is not None
+                else self._resolve_selected_mode())
+        text, tone = MODE_RULE_CARDS.get(mode,
                                          MODE_RULE_DEFAULT)
         self._rule_var.set(text)
         self._rule_lbl.config(fg={"accent": ACCENT, "red": RED}.get(tone, DIM))
+
+    def _on_mode_selected(self):
+        self._update_rule_banner()
+        if self._last_result is not None:
+            self._status_var.set("目前顯示上次掃描策略的結果；按「開始掃描」套用新策略。")
 
     def _resolve_selected_mode(self):
         """Map the combobox label back to its English mode key."""
@@ -1235,6 +1242,7 @@ class ScannerApp(tk.Tk):
         self._buy_var.set("")
         self._degraded = None
         self._degraded_var.set("")
+        self._update_rule_banner()
         for row in self._tree.get_children():
             self._tree.delete(row)
         self._update_heading_arrows()
