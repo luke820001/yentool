@@ -151,7 +151,15 @@ def calc_all(df: pd.DataFrame) -> dict:
     below = [float(x) for x in cands if x is not None and 0 < float(x) < float(close)]
     support = max(below) if below else (result.get("Support_20L")
                                         or result.get("Support_60L") or 0.0)
-    result["Support_Used"] = round(float(support), 2) if support else None
+    # The gaps are computed from the PUBLISHED (two-decimal) close and support,
+    # not the raw MA10. Until 2026-12 Sup_Gap_Pct used the unrounded MA10 while
+    # Support_Used was published rounded; on a ~15 TWD stock that half-cent is
+    # 0.03 percentage points, so the published row failed its own identity
+    # (result_checks sup_gap_mismatch: 5202 on 11-30, 1416 on 12-01 and 12-03)
+    # and kept the whole session provisional. Display columns only.
+    support = round(float(support), 2) if support else 0.0
+    result["Support_Used"] = support if support else None
     resist = result.get("Resist_60H") or 0.0
-    result.update(calc_squeeze_score(float(close), float(support), float(resist)))
+    result.update(calc_squeeze_score(round(float(close), 2), float(support),
+                                     float(resist)))
     return result

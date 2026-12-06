@@ -850,6 +850,37 @@ def _check_event_cols(r, sid, data_date, hit):
             hit("ex_date_not_after_session", sid, "Ex_Date")
 
 
+# One bad upstream bar must not fail the whole list (2026-12-06). From
+# 2026-11-13 the self-check failed 9 of 15 sessions on exactly ONE row each:
+# close_outside_range on 2468 (11-13, 11-16, 11-17), 6148 (11-16), 3701 (11-19)
+# and 6140 (12-02). Every one of those bars closed exactly AT the day's high or
+# low (limit locks and closing-auction extremes in the October-November crash);
+# the exchange's own bar is consistent, so the bar the scan analysed at ~15:05
+# carried a high/low that did not yet include the final print. chip_verifier's
+# integrity audit had already seen it on the same row (integrity_not_ok x1 on
+# each of those runs: an "ohlc:" hard flag, Integrity_OK false, so the row can
+# never be Buy_Ready and the phone shows it as a failed integrity check). The
+# list stayed provisional regardless and scan-timer / the late crons rescanned
+# up to nine times through the night on the same data.
+#
+# Codes in _ISOLATABLE therefore fail the session only when at least one hit is
+# on a row that is NOT already quarantined; otherwise the SAME code is reported
+# at warn (still in meta.checks and scan_checks.json, sample ids included).
+_ISOLATABLE = {"close_outside_range"}
+_ISOLATED_NOTE = ("[isolated: every such row is integrity-blocked "
+                  "(Integrity_OK false, ohlc flag) and not buyable]")
+
+
+def _row_isolated_by_ohlc(r):
+    """True when the row's own integrity audit flagged a broken OHLC bar and
+    the row is therefore not buyable -- i.e. the bad bar is already contained."""
+    if r.get("Integrity_OK") is not False:
+        return False
+    if r.get("Buy_Ready") is True:
+        return False
+    return "ohlc:" in str(r.get("Integrity_Flags") or "")
+
+
 def _check_rows(rows, meta, rep, scan_mode):
     if not rows:
         return
@@ -872,6 +903,8 @@ def _check_rows(rows, meta, rep, scan_mode):
 
     cols = {}
     ids_seen = {}
+    # hits of an _ISOLATABLE code on a row that is NOT already quarantined
+    unisolated = {}
     for rank, r in enumerate(rows):
         sid = str(r.get("Stock_ID") or "").strip()
         ids_seen[sid] = ids_seen.get(sid, 0) + 1
@@ -882,6 +915,9 @@ def _check_rows(rows, meta, rep, scan_mode):
         if close is not None and hi is not None and lo is not None:
             if not (lo - _PRICE_TOL <= close <= hi + _PRICE_TOL) or lo > hi + _PRICE_TOL:
                 hit("close_outside_range", sid, "Close_Price")
+                if not _row_isolated_by_ohlc(r):
+                    unisolated["close_outside_range"] = (
+                        unisolated.get("close_outside_range", 0) + 1)
         if close is not None and prev:
             move = close / prev - 1
             if abs(move) > 0.105 and not r.get("Recent_Jump"):
@@ -1307,7 +1343,14 @@ def _check_rows(rows, meta, rep, scan_mode):
     }
     for code, n in counters.items():
         level = "error" if code in errors else "warn" if code in warns else "info"
-        rep.add(level, code, cols.get(code, ""), n, descriptions.get(code, code),
+        detail = descriptions.get(code, code)
+        if code in _ISOLATABLE and level == "error" and not unisolated.get(code):
+            # Every such row is already quarantined by its own integrity audit
+            # (see _row_isolated_by_ohlc): recorded, but it must not keep the
+            # rest of the list provisional and the timer retrying all night.
+            level = "warn"
+            detail += " " + _ISOLATED_NOTE
+        rep.add(level, code, cols.get(code, ""), n, detail,
                 sample=samples.get(code))
 
 
@@ -2170,6 +2213,14 @@ def _source_names(sources):
             if isinstance(v, dict)}
 
 
+def _failure_signature(report):
+    try:
+        from scanner.list_freeze import failure_signature
+        return failure_signature(report)
+    except Exception:
+        return {}
+
+
 def append_history(history_path, report, meta, keep=HISTORY_KEEP):
     """Rolling history of check outcomes, small enough to commit."""
     hist = _load_json(history_path) or {}
@@ -2189,6 +2240,9 @@ def append_history(history_path, report, meta, keep=HISTORY_KEEP):
         "warnings": report.get("warnings"),
         "codes": sorted({i["code"] for i in report.get("items", [])
                          if i["level"] != "info"}),
+        # {error code: sample ids}: what list_freeze.retry_cap compares to
+        # tell a failure that repeats itself from one that changed
+        "error_sig": _failure_signature(report),
         # where each AI report came from, so the template rate can be counted
         # from this file (report_template itself is info, not in codes)
         "report_sources": _source_names(meta.get("report_sources")),

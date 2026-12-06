@@ -117,7 +117,9 @@ jobs:
       # scan crashed; 3 the session's list is already final, nothing rescanned
       # or republished (the late crons, every day); 4 frozen too, but the
       # evening restriction lists changed the published restriction columns
-      # and the amended payload in mobile/ goes out like a 0. Only 2 should
+      # and the amended payload in mobile/ goes out like a 0; 5 the list is
+      # still provisional but failed the same column check on the same rows
+      # three runs in a row, so it is not rescanned again. Only 2 should
       # read as a build failure -- a quiet market, a temporary feed outage and
       # a frozen list are not bugs, and burying them in a red X trains
       # everyone to ignore the red X. (tools/check_scan_result.py --strict
@@ -150,6 +152,13 @@ jobs:
                echo "frozen=true"     >> "$GITHUB_OUTPUT"
                echo "amended=true"    >> "$GITHUB_OUTPUT"
                echo "::notice::list already final; restriction info amended and republished" ;;
+            # 5: provisional, but the same check failed on the same rows three
+            # runs in a row (list_freeze.retry_cap). Like 3 for everything
+            # below: nothing rescanned, nothing to upload, no state refreshed.
+            5) echo "published=false" >> "$GITHUB_OUTPUT"
+               echo "frozen=true"     >> "$GITHUB_OUTPUT"
+               echo "capped=true"     >> "$GITHUB_OUTPUT"
+               echo "::notice::same column-check failure repeated on this session; not rescanned, published list kept" ;;
             *) echo "::error::scan failed with exit $code"; exit "$code" ;;
           esac
 
@@ -218,7 +227,7 @@ jobs:
       # accumulated from one-day announcement files, so the cache has to
       # survive between runs). Market DBs stay in the cache above.
       #
-      # Runs on EVERY non-crash outcome (0/1/3/4) -- deliberately no published
+      # Runs on EVERY non-crash outcome (0/1/3/4/5) -- deliberately no published
       # guard: an amend (4) changes the ledger and the recommendations export,
       # and a frozen run (3) normally has nothing to add, which the
       # `git diff --cached --quiet` check below turns into a no-op. A frozen

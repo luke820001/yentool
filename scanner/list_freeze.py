@@ -57,6 +57,12 @@ REVISED_REASONS = ("force_rescan", "pages_behind", "restriction_info")
 
 EXIT_FROZEN = 3
 EXIT_AMENDED = 4
+# A session whose last SAME_FAILURE_CAP checked publishes all failed with the
+# same error codes on the same rows is not rescanned again (retry_cap). The
+# payload already on Pages stays as published (provisional, its meta.checks
+# showing the failure); force_rescan still rebuilds it.
+EXIT_RETRY_CAPPED = 5
+SAME_FAILURE_CAP = 3
 
 FORCE_ENV = "YENTOOL_FORCE_RESCAN"
 PAGES_ENV = "PAGES_URL"
@@ -74,6 +80,7 @@ PAGES_DERIVED_FILES = ("recommendations.json",)
 
 ACTION_SCAN = "scan"
 ACTION_FROZEN = "frozen"
+ACTION_CAPPED = "capped"
 
 AMENDED = "amended"
 UNCHANGED = "unchanged"
@@ -388,6 +395,82 @@ def decide(session, ledger_row=None, pages=None, forced=False):
                    warning="ledger missing final marker for {} (state commit "
                            "dropped)".format(s))
     return out
+
+
+# --------------------------------------------------------------------------
+# retry bound for a failure that repeats itself (2026-12-06)
+# --------------------------------------------------------------------------
+# From 2026-11-13 a single row failing its column check kept the list
+# provisional, and every later run -- scan-timer's 75-minute retries and the
+# three late crons arriving 2-12 h late -- rescanned the same session: up to
+# nine full scans, the last at 04:14 the next morning, each failing the same
+# way on the same stock. A provisional list SHOULD be retried while the cause
+# can still go away (a degraded feed, an index one session behind, a scan
+# before 15:00). A check that fails identically three times in a row on the
+# same session's data will fail a fourth time.
+def failure_signature(report):
+    """{code: [sample ids]} of a check report's ERROR items -- what identifies
+    "the same failure" between two runs. Empty when nothing failed."""
+    sig = {}
+    for it in (report or {}).get("items") or []:
+        if not isinstance(it, dict) or it.get("level") != "error":
+            continue
+        code = str(it.get("code") or "")
+        if code:
+            sig[code] = sorted(str(s) for s in (it.get("sample") or [])[:5])
+    return sig
+
+
+def repeated_failure(runs, session, cap=SAME_FAILURE_CAP):
+    """The trailing streak of FAILED checks of `session` in the check history
+    (result_checks.append_history runs, oldest first) when its last `cap`
+    entries all carry the same non-empty failure signature; else None.
+    Entries written before the signature existed never count."""
+    s = _s10(session)
+    if not s or cap < 1:
+        return None
+    mine = [r for r in (runs or []) if isinstance(r, dict)
+            and _s10(r.get("session_date")) == s]
+    streak = []
+    for r in reversed(mine):
+        if r.get("status") != "fail":
+            break
+        streak.append(r)
+    if len(streak) < cap:
+        return None
+    sigs = [r.get("error_sig") for r in streak[:cap]]
+    if any(not isinstance(x, dict) or not x for x in sigs):
+        return None
+    if any(x != sigs[0] for x in sigs[1:]):
+        return None
+    return {"session": s, "runs": len(streak), "signature": sigs[0]}
+
+
+def retry_cap(session, pages=None, runs=None, forced=False,
+              cap=SAME_FAILURE_CAP):
+    """Should this run stop instead of rescanning a provisional `session`?
+
+    Only when ALL of these hold: not forced; Pages shows THIS session as
+    provisional with "checks_fail" as its only reason (anything transient --
+    degraded, data_lag, regime_stale / regime_unknown, too_early -- keeps the
+    retry); and repeated_failure() finds `cap` identical failed checks in a
+    row. Pages unreachable -> no cap (the old behaviour). Returns
+    {action: 'capped', session, reason, runs, signature} or None."""
+    s = _s10(session)
+    if forced or not s:
+        return None
+    pg = pages if isinstance(pages, dict) else None
+    if not pg or pg.get("session") != s or pg.get("state") != STATE_PROVISIONAL:
+        return None
+    block = pg.get("block") if isinstance(pg.get("block"), dict) else {}
+    reasons = block.get("reasons")
+    if not isinstance(reasons, list) or set(reasons) != {"checks_fail"}:
+        return None
+    rep = repeated_failure(runs, s, cap=cap)
+    if not rep:
+        return None
+    return {"action": ACTION_CAPPED, "session": s, "reason": "same_failure",
+            "runs": rep["runs"], "signature": rep["signature"]}
 
 
 # --------------------------------------------------------------------------

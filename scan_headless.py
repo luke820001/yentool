@@ -55,8 +55,13 @@ _NOT_FETCHED = object()
 # columns and the amended payload is in mobile/ for the workflow to upload.
 FROZEN = "frozen"
 AMENDED = "amended"
+# CAPPED: the session is still provisional, but its last runs failed the same
+# column check on the same rows (list_freeze.retry_cap); not rescanned, nothing
+# written, the published payload stays.
+CAPPED = "capped"
 EXIT_FROZEN = list_freeze.EXIT_FROZEN       # 3
 EXIT_AMENDED = list_freeze.EXIT_AMENDED     # 4
+EXIT_RETRY_CAPPED = list_freeze.EXIT_RETRY_CAPPED   # 5
 
 
 class _FreezeContext(object):
@@ -122,7 +127,36 @@ def _pre_gate(scan_mode, ctx):
     dec = list_freeze.decide(session, led, ctx.status(), forced=False)
     if dec["action"] == list_freeze.ACTION_FROZEN:
         _say_decision(dec, "pre-scan")
-    return dec
+        return dec
+    capped = _retry_capped(session, ctx)
+    return capped or dec
+
+
+def _retry_capped(session, ctx):
+    """list_freeze.retry_cap against the committed check history: the same
+    failure on the same session three runs in a row is not rescanned a
+    fourth time. Any error here means 'not capped' (the old behaviour)."""
+    try:
+        import json as _json
+        from config.settings import SCAN_CHECKS_FILE
+        try:
+            with open(SCAN_CHECKS_FILE, encoding="utf-8") as f:
+                runs = (_json.load(f) or {}).get("runs") or []
+        except (OSError, ValueError):
+            runs = []
+        cap = list_freeze.retry_cap(session, ctx.status(), runs,
+                                    forced=ctx.forced)
+    except Exception as e:
+        print("  [freeze] retry bound skipped: {}".format(str(e)[:100]))
+        return None
+    if cap:
+        codes = ", ".join("{}({})".format(c, ",".join(ids) or "-")
+                          for c, ids in sorted(cap["signature"].items()))
+        print("::warning::the list of {} failed the same column check {} runs "
+              "in a row ({}); not rescanning the same data again -- the "
+              "published provisional list stays, force_rescan rebuilds it"
+              .format(cap["session"], cap["runs"], codes))
+    return cap
 
 
 def _post_gate(scan_mode, session, ctx):
@@ -568,6 +602,8 @@ def run_scan(scan_mode="mode_prelaunch"):
     pre = _pre_gate(scan_mode, freeze)
     if pre is not None and pre["action"] == list_freeze.ACTION_FROZEN:
         return _frozen_exit(scan_mode, freeze)
+    if pre is not None and pre["action"] == list_freeze.ACTION_CAPPED:
+        return CAPPED
 
     # Keep the WHOLE market's daily bar current, not just the shortlist. One
     # extra request per exchange; without it, any stock outside the turnover
@@ -1047,6 +1083,10 @@ def main():
         4  EXIT_AMENDED: frozen, but the evening restriction lists changed
            the published restriction columns; the amended payload is in
            mobile/ and must be uploaded (published, like 0).
+        5  EXIT_RETRY_CAPPED: the session is still provisional, but its last
+           three checked publishes failed with the same error codes on the
+           same rows (list_freeze.retry_cap); nothing was rescanned or
+           republished. Not an error; force_rescan still rebuilds it.
 
     The old code returned 1 for both "no picks" and "feed dead", so a perfectly
     healthy quiet day looked like an outage in the Actions log and there was no
@@ -1066,6 +1106,10 @@ def main():
             print("=== list already final; restriction info amended, "
                   "republish ===")
             sys.exit(EXIT_AMENDED)
+        if out == CAPPED:
+            print("=== same check failure repeated on this session: not "
+                  "rescanned, published list kept ===")
+            sys.exit(EXIT_RETRY_CAPPED)
         print("=== list already final: nothing rescanned or republished ===")
         sys.exit(EXIT_FROZEN)
     if out.empty:
