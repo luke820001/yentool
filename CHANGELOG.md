@@ -2,6 +2,38 @@
 
 ---
 
+## 2026-12-06 （CI 修復、自檢壞列隔離與重試上限、股災抄底艙訊號卡；策略碼沒動）
+
+### fix: CI 自 10-08 起紅燈——`sandbox_r4_p26.py` 的 scipy 是可選的，不是依賴
+
+- `archive/research/sandbox_r4_p26.py` 在模組層 import scipy，CI 只裝 `requirements.txt`，`tests/test_layout.py` 的「研究腳本只能 import 依賴內的套件」就失敗。改成 `try/except ImportError`：rho 改用 rank 後的 Pearson（與 Spearman 相同，不需 scipy），只有 p 值在缺 scipy 時空白。
+- `tests/test_layout.py` 只把「包在 except ImportError／ModuleNotFoundError 的 try 裡」的 import 當可選，其他 import 照舊要在依賴內；新增一條測試證明只抓其他例外（例如 `except ValueError`）的 try 不算、函式裡的延遲 import 也不算。
+
+### fix: 一列壞資料不再讓整份清單暫定，同樣的失敗也不會整晚重掃
+
+- 從 Actions log 找出真正 fail 的列：`close_outside_range` 2468（11-13／16／17）、6148（11-16）、3701（11-19）、6140（12-02），每一根都收在當日最高或最低（漲跌停／集合競價），當下讀到的高低沒含最後一筆，完整性稽核早已把它們標成不可買（`Integrity_OK` 假、`ohlc:` 旗標），卻讓清單暫定、整晚重掃。`sup_gap_mismatch` 1416（12-01、12-03）、5202（11-30）是我們自己的捨入：支撐顯示到兩位小數，距離卻用沒捨入的支撐算，差 0.032～0.038 超過 0.03 的容忍度。
+- `analyzer/support_resistance.calc_all` 先捨入支撐再算 `Sup_Gap_Pct`／Squeeze（只是顯示欄位，沒有閘門或評分用它）。
+- `scanner/result_checks.py`：`close_outside_range` 若每一列都已被完整性稽核隔離（`Integrity_OK` 假、旗標含 `ohlc:`、`Buy_Ready` 不是真）就降成 warn 並註明；有一列沒隔離照樣 fail。`data/scan_checks.json` 每筆多存 `error_sig`（每個 error 碼 → 前 5 個樣本）。
+- `scanner/list_freeze.py` `retry_cap()` + `scan_headless.py`：Pages 上同一交易日的清單暫定且原因只有 `checks_fail`，而且最後連續 3 次（`SAME_FAILURE_CAP`）fail 的 `error_sig` 完全相同，就在掃描前停下，**exit 5**（`scan.yml` 新增這一支：notice、不部署 Pages、沒有東西可 commit）。其他暫定原因照常重試；失敗內容一變、換交易日或 `force_rescan` 就解除。
+- 沒證實的部分：那幾根 bar 的高低是哪個來源寫的（15:05 的 yfinance、快照或回補），log 沒有數值。把 `reassert_exchange_prices` 移到分析之前可能根治，但會改變評分的資料基準，留給擁有者決定。
+- `tests/test_check_isolation_retry.py` 27 條（其中 5 條在舊程式上會失敗）。
+
+### feat: 股災抄底艙讀數 `meta.crash`（只顯示）
+
+- 新增 `scanner/crash_signal.py`（純 ASCII）：用 `market_regime` 同一條清洗後的 TAIEX 收盤，算 STRATEGY §4 的三種深觸發（單日 ≤ −5%、5 日 ≤ −7%、20 日 ≤ −10%），事件化（前 10 個交易日沒觸發才算新事件）、14 個交易日內等第一根收盤 > 昨收、抱 40 個交易日、不設停損。狀態 `unknown`／`idle`／`triggered`／`active`／`done`；大盤不是當日的一律 `unknown`、什麼都不亮；任何例外都退成 `unknown`，不會讓掃描失敗。歷史勝率表照抄 STRATEGY §4（有測試對照）。
+- 文字在 `config/crash_text.json`（有英文備援）；PyInstaller spec 與 `docs/打包指令.txt` 已帶入。
+- `result_export` 把它放進 `meta.crash`；`result_checks` 檢查形狀、`display_only`、過期還亮燈、與大盤判定日不一致、事件欄位矛盾、亂碼——全部只是 warn（顯示用的東西不該讓清單暫定、觸發重試），沒有這個欄位是 info。
+- 2026-11 的實際收盤：20 日跌幅 11-03 首次觸發（−10.44%）、5 日 11-04（−8.69%）、單日 11-16（−6.03%）與 11-20（−6.23%）；進場參考日 11-09（41,661.7），12-04 是第 19／40 個交易日。`tests/test_crash_signal.py` 34 條。
+- **不影響任何可買判定、徽章、閘門或出場參數；`STRATEGY_VERSION` 沒變。**
+
+### feat: 手機總覽的股災抄底艙卡片（殼 v34）
+
+- `triggered`／`active`／`done` 時總覽在大盤判定下方出現紅框卡片：寫明「不是掃描器的買進訊號、不設停損、只根據 6–7 次歷史事件、倉位上限是全賠了也不痛」，列出觸發、持有第幾天、期間最低、最新 1／5／20 日讀數，可展開歷史勝率表與限制。`idle`／`unknown` 沒有卡片；研究頁「大盤判定」一律多一行讀數，舊資料寫「本次掃描未提供（舊版資料）」。
+- `tests/mobile_probe.js` 第 Q 節＋`tests/test_mobile_crash.py`：用後端 `crash_signal.build` 產生每一種狀態交給手機畫，證明卡片只在該出現時出現，而且總覽扣掉卡片、建議頁、持倉頁都和沒有 `meta.crash` 時一字不差。
+- 桌面 GUI 沒有加狀態列（要動 Tk 的背景執行緒，不是小改）。
+
+---
+
 ## 2026-10-17 （研究：跟隨單優先順序——否決，反向也否決）
 
 ### research: 同產業已在倉者先進的優先順序（`docs/BACKTEST_LOG.md` O.9）

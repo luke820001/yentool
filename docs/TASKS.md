@@ -438,6 +438,17 @@ C 單獨計算、不混入：報告 §14 自己就把研究列為後續工作（
       `data/signal_ledger.db` 內 10-06 那次 00:40 重跑的 43 筆仍以舊的日曆日記帳（需一次性重編，待擁有者決定）。
 - [ ] 桌面 GUI 沒有部位試算與委託說明（僅手機）。
 
+### 2026-12-06 CI 修復、自檢壞列隔離與重試上限、股災抄底艙訊號卡
+
+- [x] 合併 `claude/trusting-goldberg-416b3b`（回測登錄簿 O 節：同產業上限與跟隨單優先，皆否決）；`tests/test_stock_industry.py` 的過期日改成相對 `updated_at`，不再是定時炸彈。
+- [x] CI 自 10-08 起紅燈：`archive/research/sandbox_r4_p26.py` 直接 import scipy（不是依賴）。改成可選匯入（缺 scipy 時 rho 用 rank 相關照算，只有 p 值空白）；`tests/test_layout.py` 只把包在 `try/except ImportError` 裡的 import 當可選。
+- [x] 自檢 fail 的真實列（從 Actions log）：`close_outside_range` 2468、6148、3701、6140（收在漲跌停／高低點、早已被完整性稽核標成不可買）；`sup_gap_mismatch` 1416、5202（我們自己的捨入，已修）。全部都被隔離的 `close_outside_range` 降成 warn；同一交易日連續 3 次一模一樣的自檢失敗後不再重掃（exit 5）。
+- [x] `scanner/crash_signal.py` → `meta.crash`（只顯示）；`config/crash_text.json`；`result_checks` 檢查它（全部 warn）；手機總覽紅框卡片＋研究頁一行；手機殼 v34。
+- [ ] **待擁有者決定**：`close_outside_range` 那幾根 bar 是哪個來源（15:05 的 yfinance、盤後快照或回補）寫出沒含最後一筆的高低，log 沒留數值所以沒證實。把 `reassert_exchange_prices` 移到分析之前可以根治，但會改變評分用的資料基準，這次沒動。
+- [ ] **待擁有者決定**：三個舊 agent worktree（`agent-a01e485f57b6147e3`、`agent-a886d5fbaeac90bc9`、`agent-aea24beff88ee89f6`）沒有獨有 commit，但有未提交的修改（內容都是 main 後來提交過的舊版本）；要移除得用 `--force`，這次沒動。
+- [ ] 股災卡片只涵蓋深觸發（單日 ≤ −5%、5 日 ≤ −7%、20 日 ≤ −10%）；淺觸發、籃子個股的進出價、桌面 GUI 的狀態列都沒做。
+- [ ] 本機 `data/` 的行情只到 09-23（雲端才是最新），本機算出的 `meta.crash` 是 09-23 的狀態（7 月那次事件的 `done`）。
+
 ### 更正：先前寫的「763 檔沒有真正更新」是錯的
 
 我原本根據 `refresh_result.json` 寫下「763 檔保留舊資料、佔宇宙 39%」。**這個說法不成立**,
