@@ -21,6 +21,12 @@ TAIEX_FILE      = DATA_DIR / "taiex.db"
 # accumulated conference dates survive between cloud runs.
 COMPANY_EVENTS_FILE = DATA_DIR / "company_events.json"
 
+# Official industry classification, {stock_id: [code, board]} plus the
+# code -> name table (ingestion/stock_industry.py, TWSE / TPEX openapi).
+# RESEARCH / DISPLAY ONLY -- never scored; refreshed by hand:
+#   python -m ingestion.stock_industry --force
+STOCK_INDUSTRY_FILE = DATA_DIR / "stock_industry.json"
+
 # Forward-performance ledger: append-only record of every scan's picks plus the
 # realized forward returns backfilled later. Turns the open-loop scanner into a
 # self-measuring system (live hit-rate, alpha decay, score calibration).
