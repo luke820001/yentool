@@ -97,6 +97,20 @@ def _regime(data_date=None):
         return {}
 
 
+def _crash(data_date=None):
+    """meta.crash: the crash-entry sleeve readout (scanner/crash_signal).
+    Display only -- it never feeds a gate -- and never raises: a failure is
+    published as state "unknown", which lights nothing."""
+    try:
+        from scanner.crash_signal import get_crash_signal
+        out = get_crash_signal(data_date or None)
+        if isinstance(out, dict) and out:
+            return out
+    except Exception:
+        pass
+    return {"version": 1, "ok": False, "state": "unknown", "display_only": True}
+
+
 def _calendar_tail(n=40):
     """Real trading dates so the phone can place a holding on the calendar.
 
@@ -252,6 +266,10 @@ def export_scan_result_json(df, scan_mode="", scan_time="", reports=None,
                 "as_of_date": reg.get("as_of_date"),
                 "is_current": reg.get("is_current"),
             },
+            # the crash-entry sleeve (2026-12-06): a separate strategy with
+            # separate capital, display only, same TAIEX series and staleness
+            # rule as the regime above
+            "crash": _crash(data_date or str(session_date or "")[:10] or None),
             "calendar_tail": _calendar_tail(),
             "degraded": degraded,
             "quality": quality or {},

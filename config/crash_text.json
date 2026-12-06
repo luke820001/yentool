@@ -1,0 +1,20 @@
+{
+  "_note": "Chinese texts for scanner/crash_signal.py (the .py stays ASCII; keys missing here fall back to its ASCII texts). Display only: the crash sleeve is a separate, capital-separated strategy (docs/STRATEGY.md section 4) and nothing here may read as a scanner buy signal. Placeholders: active uses {entry_date} {session} {hold}; done uses {hold}.",
+  "title": "股災抄底艙（另一套策略，資金分開）",
+  "unknown": "股災訊號：大盤資料讀不到或不是當日的，不判斷、不亮燈",
+  "idle": "股災訊號：沒有深觸發",
+  "triggered": "股災訊號：深觸發已亮，等大盤第一根上漲日（收盤 > 昨收）",
+  "active": "股災訊號：進場參考日 {entry_date}，第 {session} / {hold} 個交易日",
+  "done": "股災訊號：上一次股災的 {hold} 日持有期已結束",
+  "trigger_r1": "單日 ≤ −5%",
+  "trigger_r5": "5 日 ≤ −7%",
+  "trigger_r20": "20 日 ≤ −10%",
+  "not_a_buy": "這不是掃描器的買進訊號：是另一套策略，要用跟掃描器分開的資金。",
+  "limits": [
+    "6 年只有 6–7 次深觸發，樣本很少。",
+    "籃子 9 檔高度連動，同一次股災買進算同一注，不是 9 個獨立樣本。",
+    "不設停損：風控只能靠倉位大小（實測 −15% 停損讓勝率 94% 掉到 81%）。",
+    "資金跟掃描器分開，倉位上限是「全賠了也不痛」。",
+    "歷史資料裡沒有半導體／AI 結構性衰退的樣本；即使是 V 轉的歷史，單一標的抱 40 天最慘也曾 −45%。"
+  ]
+}

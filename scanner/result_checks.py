@@ -1473,6 +1473,59 @@ def _check_list_status(ls, session, rep):
                       got or "no session", session))
 
 
+def _check_crash(meta, rep):
+    """meta.crash (scanner/crash_signal, 2026-12-06). Display only, so every
+    finding is a warn: a problem must be visible but must not fail -- and so
+    retry -- a scan whose list is sound. Absent (an older producer) is info."""
+    crash = meta.get("crash")
+    if crash is None:
+        rep.info("crash_absent", "meta.crash", 1,
+                 "no crash-sleeve readout in this payload")
+        return
+    try:
+        from scanner.crash_signal import STATES, HOLD_SESSIONS
+    except Exception:
+        STATES, HOLD_SESSIONS = (), 40
+    if not isinstance(crash, dict) or crash.get("state") not in STATES:
+        rep.warn("crash_shape", "meta.crash.state", 1,
+                 "unknown crash state {!r}".format(
+                     crash.get("state") if isinstance(crash, dict) else crash))
+        return
+    state = crash["state"]
+    if crash.get("display_only") is not True:
+        rep.warn("crash_not_display_only", "meta.crash.display_only", 1,
+                 "the crash readout must say it is display only")
+    lit = state != "unknown"
+    if lit and (crash.get("is_current") is not True or not crash.get("ok")):
+        # fail closed: a stale or unread index must never light the sleeve
+        rep.warn("crash_lit_while_stale", "meta.crash.state", 1,
+                 "state {} but ok={} is_current={}".format(
+                     state, crash.get("ok"), crash.get("is_current")))
+    reg = meta.get("regime") if isinstance(meta.get("regime"), dict) else {}
+    if lit and reg.get("as_of_date") and crash.get("as_of_date") \
+            and str(reg["as_of_date"])[:10] != str(crash["as_of_date"])[:10]:
+        rep.warn("crash_vs_regime_as_of", "meta.crash.as_of_date", 1,
+                 "crash {} vs regime {}".format(crash.get("as_of_date"),
+                                               reg.get("as_of_date")))
+    ep = crash.get("episode")
+    if state in ("triggered", "active", "done") and not isinstance(ep, dict):
+        rep.warn("crash_episode_missing", "meta.crash.episode", 1,
+                 "state {} without an episode".format(state))
+    elif state == "active":
+        s = ep.get("session")
+        entry = str(ep.get("entry_date") or "")[:10]
+        as_of = str(crash.get("as_of_date") or "")[:10]
+        if not (_is_int(s) and 0 <= s < HOLD_SESSIONS and entry
+                and (not as_of or entry <= as_of)
+                and str(ep.get("start_date") or "") <= entry):
+            rep.warn("crash_episode_inconsistent", "meta.crash.episode", 1,
+                     "active: session {} entry {} start {} as_of {}".format(
+                         s, entry, ep.get("start_date"), as_of))
+    text = crash.get("text") if isinstance(crash.get("text"), dict) else {}
+    if any(_garbled(text.get(k)) for k in ("title", "headline", "not_a_buy")):
+        rep.warn("garbled_text", "meta.crash.text", 1, "crash text lost encoding")
+
+
 def _check_meta(payload, rep, expected_session=None):
     meta = payload.get("meta") or {}
     rows = payload.get("rows") or []
@@ -1558,6 +1611,7 @@ def _check_meta(payload, rep, expected_session=None):
                      "TAIEX {} < data {}".format(reg.get("as_of_date"), data_date))
         if _garbled(reg.get("text")):
             rep.error("garbled_text", "meta.regime.text", 1, "regime text lost encoding")
+    _check_crash(meta, rep)
 
     reports = meta.get("reports") or {}
     if rows and "ALL" not in reports:
