@@ -78,6 +78,7 @@ CAL_MIN_SIDS = 300          # a session = at least this many sids traded
 MIN_BUCKET = 30             # gate 7: a removed bucket smaller than this is noise
 MONTH_SPAN = ("2020-01", "2026-08")   # risk_on starts 2020-01; data ends 2026-09-09,
                                       # so 2026-08 is the last month that can hold a signal
+                                      # (the FROZEN span; gaps() now follows the data, see month_span)
 UNGATED = dict(g.BASE_GATE, dist52=None, ret5=None, atr=None)
 
 BASE = m.BASE               # the shipped rule; never a hand-written plan
@@ -345,9 +346,26 @@ def plateau(params, rec, old, rec_base, old_base, higher=True):
                 agree=ar == ao, edge=edge, ok=best_run >= 3 and not edge, text=text)
 
 
-def gaps(df, span=MONTH_SPAN):
+def month_span():
+    """(first, last) month, inclusive, for counting zero-signal months.
+    The last month is the month of the latest signal day that can still have
+    g.HOLD forward bars in the data (the universe drops a signal with fewer),
+    so the span FOLLOWS the research DB instead of a typed-in month. On the
+    frozen data (sessions end 2026-09-09) this is exactly the old constant
+    MONTH_SPAN = ("2020-01", "2026-08"): the 11th-from-last session is
+    2026-08-26. Falls back to MONTH_SPAN when the calendar is unavailable."""
+    try:
+        cal = trade_calendar()
+        return (MONTH_SPAN[0], cal[-(g.HOLD + 1)][:7])
+    except Exception:
+        return MONTH_SPAN
+
+
+def gaps(df, span=None):
     """J.7 frequency: signals per month, zero-signal months inside `span`
-    (inclusive, 'YYYY-MM'), longest gap in calendar days between signals."""
+    (inclusive, 'YYYY-MM'; default month_span()), longest gap in calendar days
+    between signals."""
+    span = month_span() if span is None else span
     if not len(df):
         return dict(per_month=0.0, zero_months=np.nan, longest_gap=np.nan, gaps_over_30=0)
     months = pd.period_range(span[0], span[1], freq="M").astype(str)
