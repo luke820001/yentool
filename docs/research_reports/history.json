@@ -1,0 +1,42 @@
+[
+  {
+    "month": "2026-12",
+    "run_date": "2026-12-07",
+    "data_end": "2026-12-07",
+    "parity_ok": true,
+    "refresh": "ok",
+    "windows": {
+      "OLD": {
+        "n": 210,
+        "win": 69.52380952380952,
+        "mean": 2.040578963923598,
+        "slip_win": 69.52380952380952,
+        "slip_mean": 1.838696985855263
+      },
+      "REC": {
+        "n": 347,
+        "win": 70.60518731988472,
+        "mean": 1.924710121119229,
+        "slip_win": 70.31700288184439,
+        "slip_mean": 1.7180366385041472
+      },
+      "NEW": {
+        "n": 6,
+        "win": 50.0,
+        "mean": -6.022575408348275,
+        "slip_win": 50.0,
+        "slip_mean": -6.423622431506305
+      }
+    },
+    "drift": "sample_too_small",
+    "alerts": [],
+    "candidates": {
+      "example-str20-floor": {
+        "status": "rejected",
+        "post_n": "-",
+        "reason": "disabled"
+      }
+    },
+    "exit_code": 0
+  }
+]
