@@ -451,7 +451,7 @@ C 單獨計算、不混入：報告 §14 自己就把研究列為後續工作（
 
 ### 2026-12-07 桌面 GUI 股災訊號列
 
-- [x] `gui/app.py`：大盤橫幅下一行顯示 `meta.crash`（`_crash_line()`／`_crash_detail_text()` 純函式），點一下開唯讀明細視窗；啟動與每次掃描後與大盤一起更新（`_update_crash_banner()`，快取在 `self._crash`），出錯顯示未知字樣。只顯示，不碰任何閘門。`tests/test_gui_crash_line.py` 25 筆；全套 1423 筆通過。
+- [x] `gui/app.py`：大盤橫幅下一行顯示 `meta.crash`（`_crash_line()`／`_crash_detail_text()` 純函式），點一下開唯讀明細視窗；啟動與每次掃描後與大盤一起更新（`_update_crash_banner()`，快取在 `self._crash`），出錯顯示未知字樣。只顯示，不碰任何閘門。`tests/test_gui_crash_line.py` 34 筆；全套 1423 筆通過。
 - [ ] 桌面這行沒有用實機螢幕截圖核對過外觀（只建立過視窗、讀過文字、開過彈窗）；本機 `data/` 行情只到 09-23，所以本機桌面顯示的是 7 月那次的 `done`。
 
 ### 2026-12-07 第六輪：三個候選全數否決；W24 多變數模型樣本外 AUC 低於 0.5，結案
