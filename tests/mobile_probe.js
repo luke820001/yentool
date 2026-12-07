@@ -1931,6 +1931,154 @@ async function main() {
     }
   }
 
+  // --- T. the execution-discipline view on the performance page --------------
+  // Port of tools/ledger_audit.py's verdicts. 25 sessions, five positions:
+  //   A 2330  signal name, closed with a win                 -> on-rule, no flag
+  //   B 6426  not a signal, stop touched D4, sold D8 below it -> off-rule, stop_not_taken
+  //   C 9999  signal name, rule takes profit +20% at D8, sold D5 flat -> sold_early
+  //   D 3008  signal name, still held 25 sessions            -> held_past_cap
+  //   E 1101  signal name, fill 130 on a 98-102 day          -> fill_outside_bar
+  {
+    const env = await boot(LIVE);
+    const Y = env.YT;
+    const S = Y.STATE;
+    const D = (k) => addDays("2026-11-02", k);
+    const N = 25;
+    const SS = []; for (let k = 0; k < N; k++) SS.push(D(k));
+    const flatBars = (c, over) => { const a = []; for (let k = 0; k < N; k++) a.push(Object.assign({ c, lo: c - 50, hi: c + 50 }, (over || {})[k] || {})); return a; };
+    const mkQuotes = (spec, withRanges) => {
+      const q = { as_of: SS[N - 1], sessions: SS, closes: {}, names: {}, price_basis: "unverified", scope: "universe", count: 0 };
+      if (withRanges) { q.range_enc = "close_offset_cents"; q.ranges = {}; }
+      for (const [sid, bars] of Object.entries(spec)) {
+        q.closes[sid] = bars.map((b) => b.c / 100);
+        if (withRanges) q.ranges[sid] = bars.reduce((a, b) => a.concat([b.hi - b.c, b.c - b.lo]), []);
+      }
+      return q;
+    };
+    const spec = {
+      "2330": flatBars(10000),
+      "6426": flatBars(10000, { 4: { lo: 7900 }, 8: { c: 7000, lo: 6900, hi: 7100 } }),
+      "9999": (() => { const a = flatBars(10200); a[8] = { c: 10200, lo: 10150, hi: 12500 }; return a; })(),
+      "3008": flatBars(10000),
+      "1101": flatBars(10000, { 3: { lo: 9800, hi: 10200, c: 10000 } }),
+    };
+    const E = (id, pid, side, day, price, sh, over) => Object.assign({ execution_id: id, position_id: pid, side, session_date: D(day), executed_at: "",
+      recorded_at: D(day), shares: sh || 1000, price_cents: price, fee_cents: 0, tax_cents: 0, is_current: 1 }, over || {});
+    const P = (pid, sid, over) => Object.assign({ position_id: pid, stock_id: sid, stock_name: "名" + sid, status: "open", open_shares: 1000,
+      avg_cost: 10000, first_buy_price: 10000, realized_net: 0, cycle_buys: 1, horizon_days: 10, cap_days: 20, origin: "manual", recommendation_id: null }, over || {});
+    const REC = (sid, signal, until, over) => Object.assign({ recommendation_id: "rec-" + sid + "-" + signal, stock_id: sid, stock_name: "名" + sid, status: "closed",
+      first_qualified_session: signal, valid_until_session: until }, over || {});
+    const recs = [
+      REC("2330", "2026-10-30", D(0)), REC("9999", D(-1), D(0)), REC("3008", D(-1), D(0)), REC("1101", D(2), D(3)),
+      REC("5555", D(1), D(2), { outcome: { record_schema: 1, entry_date: D(2), exit_fill_date: D(7), reason: "lock", ret_net_pct: 1.4, entry_price: 50, exit_price: 51.3 } }),
+      REC("5556", D(1), D(2), { status: "cancelled" }),
+      REC("5557", "2026-10-20", "2026-10-21"),                      // before the owner's first buy
+    ];
+    const setup = (withRanges, extra) => {
+      Y.buildCalendar(SS.slice(), SS);
+      S.quotes = mkQuotes(spec, withRanges);
+      S.recs = recs.slice(); S.recsState = "ready";
+      S.positions = [
+        P("A", "2330", { status: "closed", open_shares: 0, realized_net: 100000, closed_session: D(5) }),
+        P("B", "6426", { status: "closed", open_shares: 0, realized_net: -3000000 }),
+        P("C", "9999", { status: "closed", open_shares: 0, realized_net: 200000 }),
+        P("D", "3008"),
+        P("E", "1101"),
+      ];
+      S.execsByPos = {
+        A: [E("a1", "A", "BUY", 0, 10000), E("a2", "A", "SELL", 5, 10020)],
+        B: [E("b1", "B", "BUY", 2, 10000), E("b2", "B", "SELL", 8, 7000)],
+        C: [E("c1", "C", "BUY", 0, 10200), E("c2", "C", "SELL", 5, 10200)],
+        D: [E("d1", "D", "BUY", 0, 10000)],
+        E: [E("e1", "E", "BUY", 3, 13000, 1000, extra && extra.e1)],
+      };
+      S.marksByPos = { D: [{ position_id: "D", session_date: D(24), day_index: 25, close_price: 10000, data_status: "current" }] };
+    };
+    const byId = (rows, id) => rows.find((r) => r.pos.position_id === id);
+    const codes = (r) => r.flags.map((f) => f.code).sort().join(",");
+
+    setup(true);
+    let rows = Y.disciplineRows();
+    ok("T1 five positions, none lost", rows.length === 5, rows.length);
+    ok("T1 A: signal name, no flag", byId(rows, "A").cls === "on" && codes(byId(rows, "A")) === "", JSON.stringify(byId(rows, "A").flags));
+    ok("T1 B: not a signal, stop touched D4 and sold lower later",
+       byId(rows, "B").cls === "off" && codes(byId(rows, "B")) === "off_rule,stop_not_taken", codes(byId(rows, "B")));
+    ok("T1 B: the stop flag names the day and the level",
+       byId(rows, "B").flags.find((f) => f.code === "stop_not_taken").text.includes(D(4)) && byId(rows, "B").flags.find((f) => f.code === "stop_not_taken").text.includes("80.00"));
+    ok("T1 C: sold flat while the rule took +20% on D8", codes(byId(rows, "C")) === "sold_early", codes(byId(rows, "C")) + JSON.stringify(byId(rows, "C").walk));
+    ok("T1 C: the leak is the gap between the two returns", Math.abs(byId(rows, "C").leak - (0 - 20)) < 0.01, byId(rows, "C").leak);
+    ok("T1 D: 25 sessions held is past the 20-day cap", codes(byId(rows, "D")) === "held_past_cap" && byId(rows, "D").held === 25, codes(byId(rows, "D")));
+    ok("T1 E: a 130.00 fill on a 98-102 day is outside the bar",
+       byId(rows, "E").flags.some((f) => f.code === "fill_outside_bar" && f.text.includes("98.00 ～ 102.00") && !f.confirmed), JSON.stringify(byId(rows, "E").flags));
+    ok("T1 a position whose fills pass has no range flag", !byId(rows, "A").flags.some((f) => f.code.startsWith("fill_")));
+
+    // the split
+    const sp = Y.disciplineSplit(rows);
+    ok("T2 on-rule: A, C closed, D, E open", sp.on.n === 4 && sp.on.closed === 2 && sp.on.open === 2 && sp.on.wins === 2 && sp.on.net === 300000, JSON.stringify(sp.on));
+    ok("T2 off-rule: B closed at a loss", sp.off.n === 1 && sp.off.closed === 1 && sp.off.wins === 0 && sp.off.net === -3000000, JSON.stringify(sp.off));
+    ok("T2 percent per trade is realized net over what was paid", Math.abs(sp.off.mean - (-3000000 / 10000000 * 100)) < 0.01 && sp.on.mean !== null, JSON.stringify(sp.off));
+    ok("T2 nothing is unknown here", sp.unknown.n === 0);
+
+    // the page
+    S.page = "perf"; Y.render();
+    let html = env.els["page-perf"].innerHTML;
+    ok("T3 the section is on the performance page, first", html.indexOf("執行紀律") >= 0 && html.indexOf("執行紀律") < html.indexOf("系統訊號紀錄") || !html.includes("系統訊號紀錄") && html.includes("執行紀律"));
+    ok("T3 both classes are named in the table", html.includes("<td>規則內</td>") && html.includes("<td>規則外</td>"));
+    ok("T3 the comparison line answers rule-or-execution", html.includes("執行的代價") && html.includes("照規則從你的成交價走會是"), html.slice(html.indexOf("同樣這"), html.indexOf("同樣這") + 200));
+    ok("T3 the flags are listed with the named position", html.includes("名6426（6426）") && html.includes("規則的停損／鎖利已出場，你沒照做") && html.includes("持有超過最晚持有日"));
+    ok("T3 the hint says what the phone cannot compute", html.includes("沒有開盤價") && html.includes("最近 30 個交易日") && html.includes("tools/ledger_audit.py"));
+    ok("T3 page is free of junk", !/NaN|undefined|\[object/.test(html), (html.match(/NaN|undefined|\[object/) || [])[0]);
+
+    // 可買未買: from the recommendation records only
+    const mi = Y.missedSignals(rows);
+    ok("T4 only the untaken, buyable, post-first-buy signal is missed",
+       mi.list.length === 1 && mi.list[0].rec.stock_id === "5555", JSON.stringify(mi.list.map((m) => m.rec.stock_id)));
+    ok("T4 ...with the rule's outcome from the published record", mi.closed === 1 && mi.wins === 1 && Math.abs(mi.mean - 1.4) < 1e-9);
+    ok("T4 the page shows it with the stop/lock reason and the dates", html.includes("可買未買 1 筆") && html.includes("鎖利 +1.40%") && html.includes(D(2) + " 進"), html.slice(html.indexOf("可買未買"), html.indexOf("可買未買") + 300));
+    ok("T4 a cancelled record and one older than the first buy are not missed", (() => { const a = html.indexOf('data-disc="1"'); const sec = html.slice(a, html.indexOf('<div class="sec ', a + 10) > 0 ? html.indexOf('<div class="sec ', a + 10) : undefined); return sec.includes("5555") && !sec.includes("5556") && !sec.includes("5557"); })());
+    S.recs = null; S.recsState = "missing";
+    ok("T4 no record file: no missed list at all (nothing invented)", Y.missedSignals(Y.disciplineRows()) === null);
+    S.recs = recs.slice(); S.recsState = "ready";
+
+    // unknown classification when the history is missing
+    S.recs = null; S.recsState = "missing";
+    rows = Y.disciplineRows();
+    ok("T5 without recommendation history every class is unknown, none off-rule", rows.every((r) => r.cls === "unknown") && Y.disciplineSplit(rows).unknown.n === 5);
+    ok("T5 and the flag list says so softly", byId(rows, "A").flags.some((f) => f.code === "signal_unknown" && f.soft));
+    S.recs = recs.slice(); S.recsState = "ready";
+
+    // stored override beats nothing when the window no longer covers the fill
+    setup(true, { e1: { checks: { v: 1, range: "override", signal: "on" } } });
+    rows = Y.disciplineRows();
+    ok("T6 an override stored on the fill shows as 'you confirmed it'",
+       byId(rows, "E").flags.some((f) => f.code === "fill_outside_bar" && f.confirmed && f.text.includes("手動確認")));
+    setup(true);
+    S.execsByPos.E[0].session_date = "2026-01-05";
+    S.execsByPos.E[0].checks = { v: 1, range: "override" };
+    rows = Y.disciplineRows();
+    ok("T6 older than the window: the stored override is all there is, and it still shows",
+       byId(rows, "E").flags.some((f) => f.code === "fill_outside_bar" && f.confirmed));
+    S.execsByPos.E[0].checks = undefined;
+    rows = Y.disciplineRows();
+    ok("T6 older than the window with nothing stored: unverified, never a flag", !byId(rows, "E").flags.some((f) => f.code.startsWith("fill_")) && byId(rows, "E").unverified === 1);
+
+    // old payload: no ranges
+    setup(false);
+    rows = Y.disciplineRows();
+    ok("T7 an old quotes.json: classification still works", byId(rows, "A").cls === "on" && byId(rows, "B").cls === "off");
+    ok("T7 ...but nothing needing prices is claimed", !rows.some((r) => r.flags.some((f) => ["stop_not_taken", "sold_early", "fill_outside_bar"].includes(f.code))));
+    ok("T7 ...held past the cap still needs only the calendar", codes(byId(rows, "D")) === "held_past_cap");
+    S.page = "perf"; Y.render();
+    ok("T7 and the page renders without junk", !/NaN|undefined|\[object/.test(env.els["page-perf"].innerHTML) && env.els["page-perf"].innerHTML.includes("沒核對過價格區間"));
+    // a ledger with no positions: the section is absent, the page as before
+    S.positions = []; S.execsByPos = {}; S.marksByPos = {};
+    Y.render();
+    ok("T8 no positions: no discipline section", !env.els["page-perf"].innerHTML.includes("執行紀律") && Y.disciplineHtml() === "");
+    // a legacy position (needs_shares) and a void one are not rows
+    S.positions = [P("L", "2330", { needs_shares: true, origin: "migrated", open_shares: 0 }), P("V", "2330", { status: "void" })];
+    ok("T8 migrated-without-shares and void positions are skipped", Y.disciplineRows().length === 0);
+  }
+
   const out = { pass, fail: failures.length, failures, grid_cases: gridCases, plan_cases: planCases,
                 trade_cases: tradeCases, recon_cases: reconCases,
                 crash_cases: crashCases };

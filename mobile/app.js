@@ -5077,6 +5077,235 @@ function positionCard(pos, pinned) {
 }
 
 // --- 11.4 績效與歷史 ---------------------------------------------------------
+// --- 績效頁：執行紀律 (2026-12-07) -----------------------------------------------
+// "Is the loss the rule, or my execution?" -- the phone's port of
+// tools/ledger_audit.py. Per position: was the first buy a signal name, was any
+// fill outside that day's range, and what the shipped rule would have done from
+// the owner's OWN fill (ruleWalk) against what the owner did. Everything is
+// DERIVED here from the ledger, the recommendation history and the published
+// closes and day range; nothing new is stored by the view, and a record that
+// predates the optional `checks` field is read the same way.
+//
+// Where it is not as rigorous as the offline audit (which has full price
+// history and opens), the view says so: rule replays exist only for fills inside
+// the 30 published sessions, a gap through a level books the level, and the
+// late profit-take has no price.
+const DISC_FLAG_TEXT = {
+  off_rule: "不是可買訊號名（規則外）",
+  signal_unknown: "無法判定是否為訊號名",
+  fill_outside_bar: "成交價在當日區間之外",
+  fill_on_no_session: "成交日不是交易日",
+  stop_not_taken: "規則的停損／鎖利已出場，你沒照做",
+  sold_early: "比規則早賣，賣得比規則差",
+  held_past_cap: "持有超過最晚持有日",
+};
+
+function execSummaryOf(list) {
+  const buys = list.filter((e) => e.side === "BUY");
+  const sells = list.filter((e) => e.side === "SELL");
+  const sum = (rows, f) => rows.reduce((a, e) => a + f(e), 0);
+  const bSh = sum(buys, (e) => e.shares), sSh = sum(sells, (e) => e.shares);
+  return {
+    first: buys[0] || null,
+    bShares: bSh, sShares: sSh,
+    avgCost: bSh ? sum(buys, (e) => e.price_cents * e.shares) / bSh : null,
+    avgSell: sSh ? sum(sells, (e) => e.price_cents * e.shares) / sSh : null,
+    cost: sum(buys, (e) => e.price_cents * e.shares + (e.fee_cents || 0)),
+    lastSell: sells.length ? sells[sells.length - 1].session_date : "",
+  };
+}
+
+// The effective range verdict of one stored fill: derive it now when the
+// published window still covers it, else fall back to what the form recorded.
+function fillRangeVerdict(sid, e) {
+  const now = fillRangeCheck(sid, e.session_date, e.price_cents);
+  const stored = e.checks && typeof e.checks === "object" ? e.checks.range : "";
+  if (now.verdict !== "unverified") return Object.assign({ confirmed: stored === "override" }, now);
+  if (stored === "override") return { verdict: "out", confirmed: true, stored: true };
+  return { verdict: stored === "ok" ? "ok" : "unverified", stored: !!stored, why: now.why };
+}
+
+function disciplineRows() {
+  const out = [];
+  const cap = STRATEGY.cap;
+  for (const pos of STATE.positions || []) {
+    if (!pos || pos.status === "void" || pos.needs_shares) continue;
+    const list = currentExecutions((STATE.execsByPos || {})[pos.position_id] || []);
+    const x = execSummaryOf(list);
+    if (!x.first) continue;
+    const sid = String(pos.stock_id);
+    const row = {
+      pos, sid, name: (pos.stock_name && pos.stock_name !== sid ? pos.stock_name : stockName(sid)) || sid,
+      first_date: x.first.session_date, first_price: x.first.price_cents,
+      closed: pos.open_shares === 0 && x.sShares > 0, flags: [], unverified: 0,
+      net: pos.realized_net || 0, net_pct: null, rule_ret: null, own_ret: null, leak: null, walk: null,
+    };
+    // 1. the signal name (first buy of the position)
+    const sig = signalCheck(sid, x.first.session_date);
+    row.cls = sig.state === "signal" ? "on" : sig.state === "none" ? "off" : "unknown";
+    row.sig = sig;
+    if (row.cls === "off") row.flags.push({ code: "off_rule", text: DISC_FLAG_TEXT.off_rule });
+    if (row.cls === "unknown") row.flags.push({ code: "signal_unknown", text: DISC_FLAG_TEXT.signal_unknown, soft: true });
+    // 2. every fill against its day's range
+    for (const e of list) {
+      const v = fillRangeVerdict(sid, e);
+      if (v.verdict === "unverified") { row.unverified += 1; continue; }
+      if (v.verdict === "ok") continue;
+      const code = v.verdict === "no_session" ? "fill_on_no_session" : "fill_outside_bar";
+      const side = e.side === "BUY" ? "買" : "賣";
+      row.flags.push({
+        code, confirmed: !!v.confirmed,
+        text: `${DISC_FLAG_TEXT[code]}：${e.session_date} ${side} ${fmtPrice(e.price_cents)}` +
+          (v.lo !== undefined ? `（當日 ${fmtPrice(v.lo)} ～ ${fmtPrice(v.hi)}）` : "") +
+          (v.confirmed ? "，你當時已手動確認" : ""),
+      });
+    }
+    // 3. the rule from the owner's own fill, against what the owner did
+    row.net_pct = x.cost ? pctOf(row.net, x.cost) : null;
+    const walk = ruleWalk(sid, x.first.session_date, x.first.price_cents);
+    row.walk = walk;
+    const pct = (a, b) => (a / b - 1) * 100;
+    const lastClose = (() => {
+      const m = latestMark(pos.position_id);
+      return m && m.close_price !== null ? m.close_price : null;
+    })();
+    if (walk) {
+      if (row.closed) {
+        row.own_ret = pct(x.avgSell, x.avgCost);
+        if (walk.exited && walk.price !== null) row.rule_ret = pct(walk.price, x.first.price_cents);
+        if (row.rule_ret !== null) row.leak = row.own_ret - row.rule_ret;
+        if (walk.exited && (walk.reason === "stop" || walk.reason === "lock") &&
+            x.lastSell > walk.date && x.avgSell < walk.price) {
+          row.flags.push({ code: "stop_not_taken", text: `${DISC_FLAG_TEXT.stop_not_taken}：${walk.date} 碰到 ${fmtPrice(walk.price)}，你 ${x.lastSell} 才賣（均價 ${fmtPrice(Math.round(x.avgSell))}）` });
+        } else if (walk.exited && walk.price !== null && x.lastSell < walk.date && row.own_ret < row.rule_ret) {
+          row.flags.push({ code: "sold_early", text: `${DISC_FLAG_TEXT.sold_early}：你 ${x.lastSell} 賣，規則 ${walk.date}（${EXIT_REASON_TEXT[walk.reason] || walk.reason}），差 ${(row.rule_ret - row.own_ret).toFixed(1)} 個百分點` });
+        }
+      } else if (walk.exited && (walk.reason === "stop" || walk.reason === "lock") && lastClose !== null && lastClose < walk.price) {
+        row.flags.push({ code: "stop_not_taken", text: `${DISC_FLAG_TEXT.stop_not_taken}：${walk.date} 碰到 ${fmtPrice(walk.price)}，你還抱著（最新收盤 ${fmtPrice(lastClose)}）` });
+      }
+    }
+    // held past the cap: calendar days, so it does not need the replay
+    const endDate = row.closed ? x.lastSell : CAL_LAST;
+    const held = dayIndexBetween(x.first.session_date, endDate, CAL);
+    row.held = held;
+    if (held !== null && held > cap) {
+      row.flags.push({ code: "held_past_cap", text: `${DISC_FLAG_TEXT.held_past_cap}：${held} 個交易日（最晚第 ${cap} 天）` });
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+// Closed-out summary per class, in cents and percent.
+function disciplineSplit(rows) {
+  const blank = () => ({ n: 0, closed: 0, open: 0, wins: 0, net: 0, pcts: [] });
+  const g = { on: blank(), off: blank(), unknown: blank() };
+  for (const r of rows) {
+    const b = g[r.cls];
+    b.n += 1;
+    if (r.closed) {
+      b.closed += 1; b.net += r.net;
+      if (r.net > 0) b.wins += 1;
+      if (r.net_pct !== null) b.pcts.push(r.net_pct);
+    } else {
+      b.open += 1;
+    }
+  }
+  for (const b of Object.values(g)) b.mean = b.pcts.length ? b.pcts.reduce((a, v) => a + v, 0) / b.pcts.length : null;
+  return g;
+}
+
+// Buyable signals that the owner did not take, with what the rule did with them.
+// From the recommendation records only (no new backend computation). Counted
+// from the owner's first recorded buy: signals from before the owner used the
+// ledger were not "missed".
+function missedSignals(rows) {
+  if (!Array.isArray(STATE.recs) || !rows.length) return null;
+  const since = rows.map((r) => r.first_date).sort()[0];
+  const taken = (q) => {
+    const rid = String(q.recommendation_id || "");
+    const sig = String(q.first_qualified_session || "").slice(0, 10);
+    const until = String(q.valid_until_session || "").slice(0, 10) || nextSessionAfter(sig);
+    return rows.some((r) => (rid && r.pos.recommendation_id === rid) ||
+      (r.sid === String(q.stock_id) && sig < r.first_date && until && r.first_date <= until));
+  };
+  const list = [];
+  for (const q of STATE.recs) {
+    if (!q || typeof q !== "object" || !REC_BUYABLE.has(String(q.status || ""))) continue;
+    const sig = String(q.first_qualified_session || "").slice(0, 10);
+    if (!sig || sig < since || taken(q)) continue;
+    list.push({ rec: q, view: tradeRecordView(q), signal: sig });
+  }
+  list.sort((a, b) => b.signal.localeCompare(a.signal));
+  const done = list.filter((m) => m.view.has_outcome && m.view.ret_net !== null && m.rec.status === "closed");
+  return {
+    since, list, closed: done.length,
+    wins: done.filter((m) => m.view.ret_net > 0).length,
+    mean: done.length ? done.reduce((a, m) => a + m.view.ret_net, 0) / done.length : null,
+  };
+}
+
+function disciplineHtml() {
+  const rows = disciplineRows();
+  if (!rows.length) return "";
+  const split = disciplineSplit(rows);
+  const cell = (b) => `<td>${b.n}</td><td>${b.closed}${b.closed ? `（勝 ${b.wins}）` : ""}</td>` +
+    `<td class="${signClass(b.net)}">${b.closed ? esc(fmtPnl(b.net)) : "-"}</td>` +
+    `<td>${b.mean === null ? "-" : esc(fmtPct(b.mean))}</td>`;
+  const tbl = `<table class="tbl"><thead><tr><th></th><th>筆數</th><th>已平倉</th><th>已實現淨損益</th><th>平均每筆</th></tr></thead><tbody>
+    <tr><td>規則內</td>${cell(split.on)}</tr>
+    <tr><td>規則外</td>${cell(split.off)}</tr>
+    ${split.unknown.n ? `<tr><td>無法判定</td>${cell(split.unknown)}</tr>` : ""}
+    </tbody></table>`;
+
+  // the answer to "rule or execution": the same closed trades, the rule from the
+  // owner's own fill against what happened (gross price returns, same costs both sides)
+  const cmp = rows.filter((r) => r.closed && r.leak !== null);
+  const cmpLine = cmp.length
+    ? (() => {
+        const own = cmp.reduce((a, r) => a + r.own_ret, 0) / cmp.length;
+        const rule = cmp.reduce((a, r) => a + r.rule_ret, 0) / cmp.length;
+        return `<div class="plan">同樣這 ${cmp.length} 筆已平倉：你實際平均 ${esc(fmtPct(own))}，照規則從你的成交價走會是 ${esc(fmtPct(rule))}` +
+          `（差 ${esc(fmtSigned(own - rule, 2))} 個百分點＝執行的代價；價差報酬，未扣費稅，兩邊相同）。</div>`;
+      })()
+    : `<div class="hint">還沒有能用規則重放比較的已平倉部位（需要成交日在手機保留的最近 30 個交易日內）。</div>`;
+
+  const flagged = rows.filter((r) => r.flags.some((f) => !f.soft) || r.cls !== "on");
+  const flagHtml = flagged.length ? `<ul class="pending">${flagged.map((r) => {
+    const items = r.flags.map((f) => `<span class="${f.soft ? "sm" : ""}">${esc(f.text)}</span>`).join("<br>");
+    const chip = r.cls === "on" ? "規則內" : r.cls === "off" ? "規則外" : "無法判定";
+    return `<li class="p-${r.cls === "off" ? "stop" : "gap"}"><b>${esc(r.name)}（${esc(r.sid)}）</b> ` +
+      `<span class="state-chip ${r.cls === "off" ? "attention" : ""}">${chip}</span> ` +
+      `<span class="sm">${esc(r.first_date)} 買 ${esc(fmtPrice(r.first_price))}${r.closed ? `｜已平倉 ${esc(fmtPnl(r.net))}` : "｜持有中"}</span><br>${items || ""}</li>`;
+  }).join("")}</ul>` : `<div class="empty-inline">沒有被標記的部位。</div>`;
+
+  const unver = rows.reduce((a, r) => a + r.unverified, 0);
+  const mi = missedSignals(rows);
+  const missedHtml = mi === null ? "" : (mi.list.length
+    ? `<details class="order"><summary>可買未買 ${mi.list.length} 筆（自你第一筆買進日 ${esc(mi.since)} 起）</summary>
+        <div class="hint">${mi.closed
+          ? `其中已結案 ${mi.closed} 筆：規則的結果 ${mi.wins} 勝 ${mi.closed - mi.wins} 負，平均 ${esc(fmtPct(Math.round(mi.mean * 100) / 100))}（模擬、含費稅，一檔一個部位）。`
+          : "這些建議都還沒結案。"}格數有限，不必每個訊號都買；這裡只是讓你看到沒買的那些規則後來怎麼了。</div>
+        <table class="tbl"><thead><tr><th>訊號日</th><th>股票</th><th>規則的結果</th></tr></thead><tbody>${mi.list.slice(0, 12).map((m) => {
+          const v = m.view;
+          const res = m.rec.status === "closed" && v.ret_net !== null
+            ? `${esc(v.reason_text || "已結案")} ${esc(fmtPct(v.ret_net))}${v.entry_date ? `<br><span class="sm">${esc(v.entry_date)} 進 → ${esc(v.exit_fill_date || "?")} 出</span>` : ""}`
+            : m.rec.status === "active" ? "模擬持有中" : m.rec.status === "expired" ? "沒進場（過期）" : esc(m.rec.status);
+          return `<tr><td>${esc(m.signal)}</td><td>${esc(v.name)}<br><span class="sm">${esc(v.sid)}</span></td><td>${res}</td></tr>`;
+        }).join("")}</tbody></table>${mi.list.length > 12 ? `<div class="hint">只列最近 12 筆。</div>` : ""}
+      </details>`
+    : `<div class="hint">可買未買：自你第一筆買進日起，沒有漏掉的可買建議。</div>`);
+
+  return `<div class="sec" data-disc="1"><h2>執行紀律：規則，還是我的執行？</h2>
+    ${tbl}${cmpLine}${flagHtml}${missedHtml}
+    <div class="hint">規則內＝第一筆買進落在這檔可買建議的進場窗口（訊號後的第一個交易日，到該建議的有效期限）；手機只讀後端的建議紀錄，不自己判定訊號。
+      離線稽核 tools/ledger_audit.py 容許訊號後 5 個交易日內買進都算，所以兩邊對「晚買」的判定可能不同。
+      比規則的重放只用收盤與當日區間、沒有開盤價：跳空穿過價位時以價位計，後期收下的價格算不出來（不判「賣太早」）；
+      只涵蓋成交日在最近 30 個交易日內的部位，更早的顯示為空。${unver ? `有 ${unver} 筆成交因此沒核對過價格區間。` : ""}
+      持有天數超過第 ${STRATEGY.cap} 天的判定不需要重放。${STATE.recsState === "ready" ? "" : "建議紀錄尚未讀到時，規則內外會顯示為無法判定。"}</div>
+  </div>`;
+}
+
 function renderPerf() {
   const closed = STATE.positions.filter((p) => p.status === "closed" || p.status === "archived");
   const voided = STATE.positions.filter((p) => p.status === "void");
@@ -5122,6 +5351,7 @@ function renderPerf() {
 
   ensureRecs();
   document.getElementById("page-perf").innerHTML =
+    disciplineHtml() +
     systemRecordHtml() +
     recordsSectionHtml() +
     gapNote +
@@ -6414,4 +6644,5 @@ window.YT = {
   // 2026-12-07 execution discipline (tests/mobile_probe.js section R)
   rangeFor, fillRangeCheck, rangeMessage, recRecordsFor, signalCheck, signalMessage,
   executionGate, ensureRecsLoaded, firstBuyOf, validateExecution, addExecution,
+  buildCalendar, ruleWalk, cycleFill, sessionBars, disciplineRows, disciplineSplit, missedSignals, disciplineHtml,
 };
