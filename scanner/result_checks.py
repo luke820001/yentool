@@ -1636,6 +1636,65 @@ def _check_meta(payload, rep, expected_session=None):
                  "requested ids absent from the feed", sample=qmeta["missing"])
 
 
+def _check_quote_ranges(quotes, closes, n, rep):
+    """The day range the phone checks typed fills against (quotes.ranges).
+
+    Absent is allowed (an older publisher, or a feed built without it): the
+    phone then says "range unverified" and accepts the fill. Present has to be
+    well-formed, because a wrong range would REJECT a true fill."""
+    if "ranges" not in quotes and "range_enc" not in quotes:
+        rep.info("quotes_range_absent", "quotes.ranges", 1,
+                 "feed carries no day range; the phone cannot check fills")
+        return
+    ranges = quotes.get("ranges")
+    if quotes.get("range_enc") != "close_offset_cents" or not isinstance(ranges, dict):
+        rep.error("quotes_range_shape", "quotes.ranges", 1,
+                  "range_enc must be close_offset_cents and ranges a dict")
+        return
+    bad_len, bad_val, orphan, no_close = [], [], [], []
+    for sid, r in ranges.items():
+        if not isinstance(r, list) or len(r) != 2 * n:
+            bad_len.append(sid)
+            continue
+        series = closes.get(sid)
+        if series is None:
+            orphan.append(sid)
+            continue
+        if not isinstance(series, list) or len(series) != n:
+            continue                      # quotes_series_length reports it
+        for i in range(n):
+            up, down = r[2 * i], r[2 * i + 1]
+            if (up is None) != (down is None):
+                bad_val.append(sid)
+                break
+            if up is None:
+                continue
+            if (not isinstance(up, int) or not isinstance(down, int)
+                    or isinstance(up, bool) or isinstance(down, bool)
+                    or up < 0 or down < 0):
+                bad_val.append(sid)
+                break
+            if series[i] is None:
+                no_close.append(sid)
+                break
+            if series[i] * 100 - down <= 0.5:
+                bad_val.append(sid)       # a low at or below zero
+                break
+    if bad_len:
+        rep.error("quotes_range_length", "quotes.ranges", len(bad_len),
+                  "range series length != 2 x sessions", sample=bad_len)
+    if bad_val:
+        rep.error("quotes_range_values", "quotes.ranges", len(bad_val),
+                  "range offsets must be paired non-negative integers",
+                  sample=bad_val)
+    if orphan:
+        rep.error("quotes_range_orphan", "quotes.ranges", len(orphan),
+                  "range for a stock with no closes", sample=orphan)
+    if no_close:
+        rep.error("quotes_range_no_close", "quotes.ranges", len(no_close),
+                  "range on a session with no close", sample=no_close)
+
+
 def _check_quotes(payload, quotes, rep, tracked_ids=None):
     if quotes is None:
         rep.warn("quotes_unreadable", "quotes.json", 1, "feed file missing or invalid")
@@ -1657,6 +1716,8 @@ def _check_quotes(payload, quotes, rep, tracked_ids=None):
     if bad_len:
         rep.error("quotes_series_length", "quotes.closes", len(bad_len),
                   "series length != sessions", sample=bad_len)
+
+    _check_quote_ranges(quotes, closes, n, rep)
 
     # Names the pre-export top-up asked every source about and still found
     # nothing newer for: halted or delisted. A listed row with no close IS a

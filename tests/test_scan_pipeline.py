@@ -16,7 +16,7 @@ import pandas as pd
 
 import scanner.market_regime as market_regime
 from scanner.scan_mode import mark_buy_ready, _safe_bool, STRATEGY_VERSION
-from scanner.quote_feed import build_quote_feed
+from scanner.quote_feed import build_quote_feed, encode_range
 from portfolio.sync import attach_recommendations
 
 MODE = "mode_prelaunch"
@@ -229,6 +229,78 @@ class TestRecommendationFreeze(GateCase):
         self.assertIsNotNone(stats["error"])
         self.assertEqual(len(out), 1, "the frame must survive intact")
         self.assertEqual(out["Stock_ID"].iloc[0], "8069")
+
+
+class TestQuoteRange(unittest.TestCase):
+    """The day range published beside the closes (2026-12-07)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "price_volume.db"
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE data (stock_id TEXT, date TEXT, open TEXT, "
+                     "high TEXT, low TEXT, close TEXT)")
+        conn.executemany("INSERT INTO data VALUES (?,?,?,?,?,?)", [
+            ("8069", "2026-09-01", "100", "103.5", "99", "101"),
+            ("8069", "2026-09-02", "101", "104", "100.5", "102"),
+            ("8069", "2026-09-03", "x", "bad", "bad", "103"),       # unusable range
+            ("1234", "2026-09-01", "50", "51", "49", "52"),         # close above high
+            ("1234", "2026-09-02", "50", "55", "49", "50"),
+        ])
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_range_is_cents_away_from_the_same_close(self):
+        feed = build_quote_feed(self.db, None, sessions=10)
+        self.assertEqual(feed["range_enc"], "close_offset_cents")
+        # 8069 day 1: high 103.50 = 101.00 + 250, low 99.00 = 101.00 - 200
+        self.assertEqual(feed["ranges"]["8069"][:4], [250, 200, 200, 150])
+        sess = feed["sessions"]
+        i = sess.index("2026-09-01")
+        close = feed["closes"]["8069"][i]
+        up, down = feed["ranges"]["8069"][2 * i], feed["ranges"]["8069"][2 * i + 1]
+        self.assertEqual(round(close * 100) + up, 10350)
+        self.assertEqual(round(close * 100) - down, 9900)
+
+    def test_a_bar_that_cannot_be_trusted_publishes_null_not_a_guess(self):
+        feed = build_quote_feed(self.db, None, sessions=10)
+        sess = feed["sessions"]
+        j = sess.index("2026-09-03")
+        self.assertEqual(feed["ranges"]["8069"][2 * j:2 * j + 2], [None, None])
+        # close above its own high is data we do not trust
+        k = sess.index("2026-09-01")
+        self.assertEqual(feed["ranges"]["1234"][2 * k:2 * k + 2], [None, None])
+        self.assertEqual(feed["closes"]["1234"][k], 52.0, "the close still publishes")
+
+    def test_series_lengths_match_the_sessions(self):
+        feed = build_quote_feed(self.db, None, sessions=10)
+        for sid, r in feed["ranges"].items():
+            self.assertEqual(len(r), 2 * len(feed["sessions"]), sid)
+            self.assertIn(sid, feed["closes"])
+
+    def test_closes_are_unchanged_by_the_range(self):
+        feed = build_quote_feed(self.db, None, sessions=10)
+        self.assertEqual(feed["closes"]["8069"], [101.0, 102.0, 103.0])
+
+    def test_a_database_without_high_low_still_publishes_closes(self):
+        db2 = Path(self.tmp.name) / "old.db"
+        conn = sqlite3.connect(db2)
+        conn.execute("CREATE TABLE data (stock_id TEXT, date TEXT, close REAL)")
+        conn.execute("INSERT INTO data VALUES ('8069','2026-09-01',100.0)")
+        conn.commit()
+        conn.close()
+        feed = build_quote_feed(db2, None, sessions=10)
+        self.assertEqual(feed["closes"]["8069"], [100.0])
+        self.assertEqual(feed["ranges"], {})
+
+    def test_encode_range_rejects_what_it_cannot_trust(self):
+        self.assertEqual(encode_range(10.5, 9.5, 10.0), (50, 50))
+        self.assertEqual(encode_range(10.0, 10.0, 10.0), (0, 0))
+        for bad in [(9.0, 10.0, 9.5), (None, 9.0, 9.5), (11.0, 0.0, 5.0), (11.0, 9.0, 12.0), ("a", 1, 1)]:
+            self.assertEqual(encode_range(*bad), (None, None), bad)
 
 
 class TestQuoteFeed(unittest.TestCase):

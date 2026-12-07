@@ -619,6 +619,57 @@ class QuoteRules(unittest.TestCase):
         self.assertEqual(rep["status"], "ok", format_report(rep))
 
 
+class QuoteRangeRules(unittest.TestCase):
+    """quotes.ranges (2026-12-07): the day range the phone checks fills against.
+    Absent is fine; present must be well-formed, because a wrong range would
+    reject a true fill."""
+
+    def setUp(self):
+        self.p = clean_payload()
+        self.q = clean_quotes(self.p["rows"])
+        self.q["range_enc"] = "close_offset_cents"
+        # 6426: three sessions, each close +/- a few cents
+        self.q["ranges"] = {"6426": [500, 300, 400, 200, 100, 100]}
+
+    def run_check(self):
+        return check_payload(self.p, quotes=self.q)
+
+    def test_absent_range_is_information_only(self):
+        q = clean_quotes(self.p["rows"])
+        rep = check_payload(self.p, quotes=q)
+        self.assertIn("quotes_range_absent", codes(rep, "info"))
+        self.assertEqual(rep["status"], "ok", format_report(rep))
+
+    def test_well_formed_range_is_clean(self):
+        rep = self.run_check()
+        self.assertEqual(rep["status"], "ok", format_report(rep))
+        self.assertNotIn("quotes_range_absent", codes(rep))
+
+    def test_wrong_series_length_fails(self):
+        self.q["ranges"]["6426"] = [500, 300, 400, 200]
+        self.assertIn("quotes_range_length", codes(self.run_check(), "error"))
+
+    def test_unpaired_or_negative_offsets_fail(self):
+        self.q["ranges"]["6426"] = [500, None, 400, 200, 100, 100]
+        self.assertIn("quotes_range_values", codes(self.run_check(), "error"))
+        self.q["ranges"]["6426"] = [500, 300, -1, 200, 100, 100]
+        self.assertIn("quotes_range_values", codes(self.run_check(), "error"))
+        self.q["ranges"]["6426"] = [500, 300, 4.5, 200, 100, 100]
+        self.assertIn("quotes_range_values", codes(self.run_check(), "error"))
+
+    def test_range_on_a_session_without_a_close_fails(self):
+        self.q["closes"]["6426"][0] = None
+        self.assertIn("quotes_range_no_close", codes(self.run_check(), "error"))
+
+    def test_range_for_an_unknown_stock_fails(self):
+        self.q["ranges"]["9999"] = [None] * 6
+        self.assertIn("quotes_range_orphan", codes(self.run_check(), "error"))
+
+    def test_unknown_encoding_fails(self):
+        self.q["range_enc"] = "plain"
+        self.assertIn("quotes_range_shape", codes(self.run_check(), "error"))
+
+
 class RecommendationRules(unittest.TestCase):
     def test_active_rec_for_listed_stock_must_attach(self):
         p = clean_payload()

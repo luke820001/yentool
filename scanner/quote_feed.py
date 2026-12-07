@@ -36,6 +36,30 @@ from datetime import datetime
 # before the user last opened the app.
 FEED_SESSIONS = 30
 
+# Day range, published beside the closes (2026-12-07). The phone checks a typed
+# fill price against the session's high and low, and a close alone cannot do
+# that. Stored as integer cents away from the SAME session's close
+# (high = close + up, low = close - down), interleaved [up0, down0, up1, ...],
+# because that is 2.0x the closes' size in gzip instead of 3.0x for two plain
+# price arrays (measured on the 2,339-stock, 30-session payload). A missing bar,
+# or a bar whose close is not inside its own range, publishes [null, null].
+RANGE_ENC = "close_offset_cents"
+
+
+def encode_range(high, low, close):
+    """(up, down) in integer cents, or (None, None) when the bar cannot be
+    trusted: a missing or non-numeric field, low above high, or a close outside
+    [low, high]."""
+    try:
+        h = int(round(float(high) * 100))
+        lo = int(round(float(low) * 100))
+        c = int(round(float(close) * 100))
+    except (TypeError, ValueError):
+        return None, None
+    if not (lo <= c <= h) or lo <= 0:
+        return None, None
+    return h - c, c - lo
+
 
 def _recent_sessions(conn, limit):
     """The last `limit` REAL sessions, newest last.
@@ -87,7 +111,11 @@ def build_quote_feed(price_db, stock_ids, sessions=FEED_SESSIONS,
         # that is separated we must not claim these are reconcilable raw
         # prices, so the basis is declared unverified rather than "raw".
         "price_basis": "unverified",
-        "note": "close only; see F08 before reconciling against a broker statement",
+        "note": "closes plus day range (see range_enc); see F08 before "
+                "reconciling against a broker statement",
+        # the day range, one flat [up, down, ...] list per stock (RANGE_ENC)
+        "range_enc": RANGE_ENC,
+        "ranges": {},
     }
     if not wanted and not everything:
         return payload
@@ -104,10 +132,13 @@ def build_quote_feed(price_db, stock_ids, sessions=FEED_SESSIONS,
         index = {d: i for i, d in enumerate(session_list)}
         # One scan of the recent window beats one query per stock: at ~600
         # names the per-stock form was the slowest step in the export.
+        cols = {str(r[1]).lower() for r in conn.execute("PRAGMA table_info(data)")}
+        has_range = "high" in cols and "low" in cols
         cursor = conn.execute(
-            "SELECT stock_id, date, close FROM data WHERE date >= ?",
+            "SELECT stock_id, date, close, %s FROM data WHERE date >= ?" % (
+                "high, low" if has_range else "NULL, NULL"),
             (session_list[0],))
-        for stock_id, date, close in cursor:
+        for stock_id, date, close, high, low in cursor:
             sid = str(stock_id).strip()
             if not everything and sid not in wanted:
                 continue
@@ -122,6 +153,14 @@ def build_quote_feed(price_db, stock_ids, sessions=FEED_SESSIONS,
                 series[slot] = round(float(close), 2)
             except (TypeError, ValueError):
                 continue
+            # The range is measured from the PUBLISHED (2-decimal) close so the
+            # phone's close + up / close - down is exact.
+            up, down = encode_range(high, low, series[slot])
+            rng = payload["ranges"].get(sid)
+            if rng is None:
+                rng = [None] * (2 * len(session_list))
+                payload["ranges"][sid] = rng
+            rng[2 * slot], rng[2 * slot + 1] = up, down
     except Exception as e:
         payload["note"] = "quote feed incomplete: {}".format(str(e)[:100])
     finally:
@@ -131,6 +170,8 @@ def build_quote_feed(price_db, stock_ids, sessions=FEED_SESSIONS,
             except Exception:
                 pass
 
+    payload["ranges"] = {sid: r for sid, r in payload["ranges"].items()
+                         if any(v is not None for v in r)}
     if names:
         payload["names"] = {sid: names[sid] for sid in payload["closes"]
                             if sid in names}
