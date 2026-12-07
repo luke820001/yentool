@@ -53,7 +53,7 @@
   每個 `row` 帶技術欄位，以及**後端算好的買進判定** `Buy_Ready` / `Buy_Block`，
   和**固定首日建議** `Recommendation_ID` / `Initial_Buy_Price` /
   `Recommended_On` / `Rec_Status` / `Rec_Valid_Until`。
-* **`quotes.json`** = `{as_of, sessions[], closes{}, names{}, price_basis, missing[]}`，
+* **`quotes.json`** = `{as_of, sessions[], closes{}, ranges{}, range_enc, names{}, price_basis, missing[]}`，
   最近 30 個交易日的收盤價，涵蓋**整個市場**（約 1,900 檔），不是只有掃描名單。
   這是刻意的隱私設計：這個檔案是公開的，如果它只放「名單 ∪ 你的持倉」，那麼一檔
   出現在檔案裡、卻不在當天名單上的股票，就只可能是因為有人持有它 —— 等於公告持股。
@@ -251,3 +251,15 @@ Service Worker 走 network-first：有網路一定看到最新的掃描與最新
 - **驗證**：`tests/test_mobile_crash.py` 用 `crash_signal.build` 在 2026-11 的大盤收盤與合成序列上產生每一種狀態，
   以 `--crash-grid` 交給 `tests/mobile_probe.js` 第 Q 節；卡片只在該出現時出現，而且總覽扣掉卡片、建議頁、持倉頁
   都和沒有 `meta.crash` 時一字不差。
+
+## 把執行拉回規則（2026-12-07，v35）
+
+記帳時檢查兩件事，績效頁回答「虧損是規則還是我的執行」。**不是硬擋**：任何持股都還能記，只是要明確確認，而且會被歸在「規則外」。
+
+- **成交價必須在當日區間內**：買、賣都檢查。價格落在當日高低之外（容許 ±0.5%，同 `tools/ledger_audit.py`）或成交日不是交易日，預設拒絕並顯示當日區間，勾「我確定…」才存。區間來自 `quotes.json` 的 `ranges`（`range_enc: "close_offset_cents"`，每檔每天 `[up, down]`＝高、低離同一天收盤的整數分，null＝沒有可信區間；2,339 檔 × 30 日，gzip 約 110 KB → 228 KB）。成交日早於 30 個交易日、還沒有收盤資料、這檔那天沒行情、或報價檔是沒有 `ranges` 的舊版，顯示「無法核對」並照存。
+- **訊號名檢查**：只在開新一輪的第一筆買進。以 `recommendations.json`（建議頁的同一份）為準：這檔有狀態 active／converted／closed／expired 的建議，成交日落在「訊號後的第一個交易日 ～ 有效期限」內才是規則內；cancelled、superseded 不算。讀不到紀錄或成交日早於紀錄起點＝無法判定，不擋。手機只能降級，不會自己發明訊號。
+- **留下什麼**：成交多一個選用欄位 `checks: {v:1, range:ok|override|unverified, signal:on|off|unknown}`。舊紀錄沒有，所有讀的地方都改成當下重新推導；備份匯出入照舊，資料庫版本不動。
+- **出場提醒**（總覽「待處理」）：下一個收盤是第 10 天、第 10 天到期、逾期 N 天、第 20 天最晚持有日、超過最晚持有日；從**你自己的成交價**逐日走規則（`ruleWalk`，`exit_rules.replay_exit` 的移植）：盤中碰到停損／鎖利價、停利價、後期收利出場點而你還抱著。沒有 `ranges` 或成交日早於 30 個交易日就退回原本的收盤停損提醒。
+- **績效頁「執行紀律」**：規則內／規則外的筆數與已實現損益、同樣這幾筆照規則走的差距、逐筆標記（非訊號名、區間外、成交日非交易日、停損沒執行、賣太早、超過最晚持有日），以及「可買未買」（只用建議紀錄與其已發布的結果）。
+- **手機算不到的**（畫面上也有寫）：沒有開盤價，所以規則重放遇到跳空以價位計、後期收利沒有價格（不判賣太早）；只涵蓋成交日在最近 30 個交易日的部位；訊號窗口是「訊號後第一個交易日」，離線稽核容許 5 個交易日。
+- **驗證**：`tests/mobile_probe.js` 的 R（區間與訊號名）、S（提醒）、T（績效頁）三節；後端 `tests/test_scan_pipeline.py::TestQuoteRange`、`tests/test_result_checks.py::QuoteRangeRules`。

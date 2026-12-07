@@ -442,11 +442,11 @@ class TheRecordCodeStaysPrivateAndInsideTheRules(unittest.TestCase):
 
 
 class TheNewShellIsVersioned(unittest.TestCase):
-    def test_version_34_everywhere(self):
+    def test_version_35_everywhere(self):
         sw = (ROOT / "mobile" / "sw.js").read_text(encoding="utf-8")
         html = (ROOT / "mobile" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('const VERSION = "v34";', sw)
-        self.assertEqual(re.findall(r"\?v=(\d+)", html), ["34", "34"])
+        self.assertIn('const VERSION = "v35";', sw)
+        self.assertEqual(re.findall(r"\?v=(\d+)", html), ["35", "35"])
 
     def test_the_readme_documents_the_view_and_the_contract(self):
         text = (ROOT / "mobile" / "README.md").read_text(encoding="utf-8")
