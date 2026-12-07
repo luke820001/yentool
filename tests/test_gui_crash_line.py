@@ -13,6 +13,16 @@ from gui.app import _crash_detail_text, _crash_line
 from tests.test_crash_signal import flat, nov, series
 
 
+_SAME = object()
+
+
+def line(c, today=_SAME):
+    """_crash_line pinned to the data date, so no test depends on the clock."""
+    if today is _SAME:
+        today = c.get("as_of_date") if isinstance(c, dict) else None
+    return _crash_line(c, today=today)
+
+
 def built(closes):
     d, c = series(closes)
     return cs.build(d, c, d[-1])
@@ -62,7 +72,7 @@ class States(unittest.TestCase):
 
     def test_idle_is_dim_with_the_three_readouts(self):
         c = idle()
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "dim")
         self.assertTrue(text.startswith(c["text"]["headline"]))
         self.assertIn("+0.00%", text)
@@ -71,19 +81,19 @@ class States(unittest.TestCase):
 
     def test_unknown_is_orange_and_names_the_stale_date(self):
         c = unknown_stale()
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "warn")
         self.assertIn(c["text"]["headline"], text)
         self.assertIn("2026-11-20", text)
 
     def test_unknown_without_a_date_is_still_visible(self):
         c = cs.build([], [], None)
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual((text, tone), (c["text"]["headline"], "warn"))
 
     def test_triggered_is_bold_with_trigger_and_not_a_buy(self):
         c = triggered()
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "alert")
         self.assertIn(c["text"]["headline"], text)
         self.assertIn(c["text"]["triggers"]["r1"], text)
@@ -93,7 +103,7 @@ class States(unittest.TestCase):
     def test_active_has_reference_close_since_entry_low_and_not_a_buy(self):
         c = active()
         ep = c["episode"]
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "warn")
         self.assertIn(c["text"]["headline"], text)
         self.assertIn("{:,.1f}".format(ep["entry_close"]), text)
@@ -104,7 +114,7 @@ class States(unittest.TestCase):
 
     def test_done_after_hold_shows_the_result_and_is_dim(self):
         c = done_hold()
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "dim")
         self.assertIn(c["text"]["headline"], text)
         self.assertIn("{:+,.2f}%".format(c["episode"]["since_entry_pct"]), text)
@@ -112,7 +122,7 @@ class States(unittest.TestCase):
     def test_done_without_an_up_day_says_so(self):
         c = done_no_up()
         self.assertEqual(c["episode"]["end_reason"], "no_up_day")
-        text, tone = _crash_line(c)
+        text, tone = line(c)
         self.assertEqual(tone, "dim")
         self.assertIn(c["text"]["headline"], text)
         self.assertNotIn("%", text.replace(c["text"]["headline"], ""))
@@ -120,7 +130,7 @@ class States(unittest.TestCase):
     def test_november_2026_real_series(self):
         d, c = nov("2026-12-04")
         crash = cs.build(d, c, "2026-12-04")
-        text, tone = _crash_line(crash)
+        text, tone = line(crash)
         self.assertEqual(tone, "warn")
         self.assertIn("2026-11-09", text)
         self.assertIn("41,661.7", text)
@@ -130,7 +140,7 @@ class States(unittest.TestCase):
     def test_one_line(self):
         for c in (idle(), triggered(), active(), done_hold(), done_no_up(),
                   unknown_stale(), garbage(), None):
-            text, _tone = _crash_line(c)
+            text, _tone = line(c)
             self.assertNotIn("\n", text)
 
 
@@ -145,7 +155,7 @@ class NeverRaises(unittest.TestCase):
 
     def test_line_returns_text_and_a_known_tone(self):
         for c in self.BAD:
-            text, tone = _crash_line(c)
+            text, tone = line(c)
             self.assertIsInstance(text, str, c)
             self.assertTrue(text, c)
             self.assertIn(tone, ("dim", "warn", "alert"), c)
@@ -157,18 +167,18 @@ class NeverRaises(unittest.TestCase):
             self.assertTrue(body, c)
 
     def test_minimal_failure_dict_is_unknown_orange(self):
-        text, tone = _crash_line({"version": 1, "ok": False, "state": "unknown",
+        text, tone = line({"version": 1, "ok": False, "state": "unknown",
                                   "display_only": True})
         self.assertEqual(tone, "warn")
         self.assertTrue(text)
 
     def test_none_uses_the_builtin_unknown_wording(self):
-        self.assertEqual(_crash_line(None), _crash_line({}))
-        self.assertEqual(_crash_line(None)[1], "warn")
+        self.assertEqual(line(None), line({}))
+        self.assertEqual(line(None)[1], "warn")
 
     def test_non_string_headline_falls_back(self):
-        text, _tone = _crash_line({"state": "unknown", "text": {"headline": 5}})
-        self.assertEqual(text, _crash_line(None)[0])
+        text, _tone = line({"state": "unknown", "text": {"headline": 5}})
+        self.assertEqual(text, line(None)[0])
 
 
 class Detail(unittest.TestCase):
@@ -232,6 +242,91 @@ class Detail(unittest.TestCase):
         body = _crash_detail_text({"version": 1, "ok": False, "state": "unknown",
                                    "display_only": True})
         self.assertTrue(body)
+
+
+class Staleness(unittest.TestCase):
+    MAKERS = (idle, triggered, active, done_hold, done_no_up, unknown_stale)
+
+    @staticmethod
+    def _shift(c, days):
+        import datetime
+        a = datetime.date.fromisoformat(c["as_of_date"])
+        return (a + datetime.timedelta(days=days)).isoformat()
+
+    def test_the_data_date_is_the_last_part_in_every_state(self):
+        sep = chr(0xFF5C)
+        for make in self.MAKERS:
+            c = make()
+            last = line(c)[0].split(sep)[-1]
+            self.assertIn(c["as_of_date"], last, make.__name__)
+
+    def test_date_printed_once_on_the_unknown_line(self):
+        c = unknown_stale()
+        self.assertEqual(line(c)[0].count(c["as_of_date"]), 1)
+
+    def test_fresh_has_no_hint_and_keeps_the_tone(self):
+        for make in self.MAKERS:
+            c = make()
+            base_tone = line(c)[1]
+            for days in (0, 4):
+                text, tone = line(c, today=self._shift(c, days))
+                self.assertEqual(tone, base_tone, (make.__name__, days))
+                self.assertEqual(text, line(c)[0], (make.__name__, days))
+
+    def test_five_and_seventy_five_days_add_the_hint_and_force_warn(self):
+        for make in self.MAKERS:
+            c = make()
+            fresh = line(c)[0]
+            for days in (5, 75):
+                text, tone = line(c, today=self._shift(c, days))
+                self.assertNotEqual(text, fresh, (make.__name__, days))
+                self.assertIn(" {} ".format(days), text, (make.__name__, days))
+                self.assertEqual(tone, "alert" if make is triggered else "warn",
+                                 (make.__name__, days))
+
+    def test_triggered_stays_alert_when_stale(self):
+        c = triggered()
+        self.assertEqual(line(c, today=self._shift(c, 75))[1], "alert")
+
+    def test_today_may_be_a_date_a_datetime_or_a_string(self):
+        import datetime
+        c = idle()
+        want = line(c, today=self._shift(c, 10))
+        d = datetime.date.fromisoformat(self._shift(c, 10))
+        self.assertEqual(line(c, today=d), want)
+        self.assertEqual(line(c, today=datetime.datetime(d.year, d.month, d.day, 9, 30)), want)
+
+    def test_garbage_dates_do_not_raise_and_add_no_hint(self):
+        c = idle()
+        fresh = line(c)
+        for today in ("not a date", "", 12345, object(), [], {}):
+            self.assertEqual(line(c, today=today), fresh, repr(today))
+        for as_of in (None, "", "garbage", 20261204, ["x"]):
+            d = dict(c, as_of_date=as_of)
+            text, tone = line(d, today="2026-12-07")
+            self.assertTrue(text)
+            self.assertIn(tone, ("dim", "warn", "alert"))
+        text, _tone = _crash_line(dict(c, as_of_date="garbage"))
+        self.assertTrue(text)
+
+    def test_default_today_is_the_clock(self):
+        import datetime
+        c = dict(idle(), as_of_date="2000-01-01")
+        text, tone = _crash_line(c)
+        self.assertEqual(tone, "warn")
+        n = (datetime.date.today() - datetime.date(2000, 1, 1)).days
+        self.assertIn(" {} ".format(n), text)
+
+    def test_detail_gets_the_same_note(self):
+        c = idle()
+        old = _crash_detail_text(c, today=self._shift(c, 75))
+        self.assertIn(" 75 ", old)
+        fresh = _crash_detail_text(c, today=self._shift(c, 4))
+        self.assertNotIn(" 4 ", fresh.splitlines()[3])
+        self.assertIn(c["as_of_date"], fresh)
+        self.assertNotEqual(old, fresh)
+        for today in ("zz", None, 5):
+            self.assertTrue(_crash_detail_text(c, today=today))
 
 
 class Wiring(unittest.TestCase):

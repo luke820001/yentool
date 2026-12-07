@@ -375,12 +375,62 @@ def _crash_trigger_parts(c, ep) -> list:
     return out
 
 
-def _crash_line(c):
+def _crash_date(x):
+    """date from a date / datetime / ISO string; None when unreadable."""
+    try:
+        if isinstance(x, datetime.datetime):
+            return x.date()
+        if isinstance(x, datetime.date):
+            return x
+        if isinstance(x, str):
+            return datetime.date.fromisoformat(x.strip()[:10])
+    except Exception:
+        pass
+    return None
+
+
+_CRASH_STALE_DAYS = 4          # calendar days a TAIEX date may trail the clock
+
+
+def _crash_stale_days(as_of, today=None):
+    """Calendar days the data date trails `today`, only when more than
+    _CRASH_STALE_DAYS (a long weekend is fine); None otherwise or on any
+    unreadable date. The local DBs on this PC can lag the real market by
+    months, and is_current only compares TAIEX with the local stock data."""
+    try:
+        a = _crash_date(as_of)
+        t = _crash_date(today) if today is not None else datetime.date.today()
+        if a is None or t is None:
+            return None
+        n = (t - a).days
+        return n if n > _CRASH_STALE_DAYS else None
+    except Exception:
+        return None
+
+
+def _crash_data_note(c, today=None) -> str:
+    """'大盤資料 2026-09-23[，非最新][，已 N 天未更新，先按「開始掃描」]' or ''."""
+    c = _cdict(c)
+    as_of = _cstr(c.get("as_of_date"))
+    if not as_of:
+        return ""
+    note = "大盤資料 " + as_of
+    if c.get("is_current") is False:
+        note += "，非最新"
+    n = _crash_stale_days(as_of, today)
+    if n is not None:
+        note += "，已 {} 天未更新，先按「開始掃描」".format(n)
+    return note
+
+
+def _crash_line(c, today=None):
     """(text, tone) for the one-line banner under the regime banner.
 
     tone: "dim" (idle / done), "warn" (unknown / active, orange),
-    "alert" (triggered, orange + bold). Never raises: anything unreadable is
-    the unknown wording, in orange.
+    "alert" (triggered, orange + bold). The TAIEX data date is always the last
+    part; a date more than 4 calendar days behind `today` (default: the
+    clock) adds a "run a scan" hint and forces at least "warn". Never raises:
+    anything unreadable is the unknown wording, in orange.
     """
     try:
         c = _cdict(c)
@@ -390,34 +440,37 @@ def _crash_line(c):
         ep = _crash_episode(c)
         parts = [head]
         if state == "idle":
+            tone = "dim"
             reads = _crash_readouts(c)
             if reads:
                 parts.append(reads)
-            return "｜".join(parts), "dim"
-        if state == "triggered":
+        elif state == "triggered":
+            tone = "alert"
             parts += _crash_trigger_parts(c, ep)[:3]
             if not_buy:
                 parts.append(not_buy)
-            return "｜".join(parts), "alert"
-        if state == "active":
+        elif state == "active":
+            tone = "warn"
             parts.append("進場參考收盤 {}".format(_cn(ep.get("entry_close"), 1)))
             parts.append("自進場 {}".format(_cn(ep.get("since_entry_pct"), 2, True, "%")))
             parts.append("最低收盤 {}（{}）".format(
                 _cn(ep.get("low_close"), 1), _cmd(ep.get("low_date"))))
             if not_buy:
                 parts.append(not_buy)
-            return "｜".join(parts), "warn"
-        if state == "done":
+        elif state == "done":
+            tone = "dim"
             if ep.get("end_reason") == "no_up_day":
                 parts.append("觀察期內沒有上漲日，沒有進場參考日")
             else:
                 parts.append("期間大盤 {}".format(_cn(ep.get("since_entry_pct"), 2, True, "%")))
-            return "｜".join(parts), "dim"
-        # unknown (or a state we do not know): visible, never blank
-        as_of = _cstr(c.get("as_of_date"))
-        if as_of and c.get("is_current") is False:
-            parts.append("大盤資料 {}，非最新".format(as_of))
-        return "｜".join(parts), "warn"
+        else:
+            tone = "warn"       # unknown (or a state we do not know): visible
+        note = _crash_data_note(c, today)
+        if note:
+            parts.append(note)
+        if tone == "dim" and _crash_stale_days(c.get("as_of_date"), today) is not None:
+            tone = "warn"
+        return "｜".join(parts), tone
     except Exception:
         return _CRASH_FALLBACK_HEADLINE, "warn"
 
@@ -429,7 +482,7 @@ def _crash_hold_cell(x) -> str:
     return "{}% / {}%".format(_cn(x.get("win"), 0), _cn(x.get("mean"), 1, True))
 
 
-def _crash_detail_text(c) -> str:
+def _crash_detail_text(c, today=None) -> str:
     """Body of the click-through popup. Never raises."""
     try:
         c = _cdict(c)
@@ -439,8 +492,10 @@ def _crash_detail_text(c) -> str:
         lines = [title, _crash_headline(c), ""]
         as_of = _cstr(c.get("as_of_date"))
         if as_of:
-            lines.append("大盤資料日 {}{}".format(
-                as_of, "" if c.get("is_current") is not False else "（非最新，不判斷）"))
+            n = _crash_stale_days(as_of, today)
+            lines.append("大盤資料日 {}{}{}".format(
+                as_of, "" if c.get("is_current") is not False else "（非最新，不判斷）",
+                "" if n is None else "，已 {} 天未更新，先按「開始掃描」".format(n)))
         r = _cdict(c.get("readouts"))
         th = _cdict(c.get("thresholds"))
         lines.append("最新大盤：" + "｜".join(
