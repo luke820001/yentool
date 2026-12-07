@@ -24,7 +24,10 @@ def _packaging_notes():
 
 class TestBundledConfig(unittest.TestCase):
     def setUp(self):
-        self.files = sorted(p.name for p in (ROOT / "config").glob("*.json"))
+        # research_*.json belong to tools/research_monthly.py (a developer tool,
+        # never imported by the app), so the frozen GUI does not need them.
+        self.files = sorted(p.name for p in (ROOT / "config").glob("*.json")
+                            if not p.name.startswith("research_"))
 
     def test_there_are_config_files_to_bundle(self):
         self.assertIn("scan_modes.json", self.files)
