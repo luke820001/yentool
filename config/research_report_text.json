@@ -75,6 +75,10 @@
   "h_live": "線上實際成績（唯讀引用，不是本工具算的）",
   "live_line": "規則上線以來（{since} 到 {through}）可買訊號已出場 {closed} 筆，勝率 {win}%、平均每筆 {mean}%（來源：{src}）。",
   "live_stale": "注意：這份線上紀錄只到 {through}，比研究資料（{data_end}）舊，數字不含之後的交易。",
+  "live_fallback": "注意：線上成績的雲端網址這次沒有取得（{why}），改用本機檔案（{src}）。",
+  "live_why_download_failed": "下載失敗或逾時",
+  "live_why_parse_failed": "檔案內容讀不出線上成績",
+  "live_why_offline": "指定了 --offline",
   "live_none": "找不到線上實際成績檔，略過。",
 
   "h_candidates": "## 四、候選清單（事先登記）",

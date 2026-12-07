@@ -41,5 +41,6 @@
     "min_trades": 10,
     "min_span_days": 60
   },
-  "recent_from": "2023-09-18"
+  "recent_from": "2023-09-18",
+  "live_record_url": "https://luke820001.github.io/yentool/scan_result.json"
 }

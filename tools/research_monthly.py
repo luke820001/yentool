@@ -33,7 +33,7 @@ candidate awaiting the owner.
 Paths: --cache-dir / RESEARCH_CACHE_DIR (exact dir) or RESEARCH_CACHE_ROOT
 (parent; the dir is <root>/<data_end>); --pinned-cache / RESEARCH_PINNED_CACHE
 (the old r4 cache: gate/universe.pkl, calendar.pkl); --report-dir; --config;
---candidates; --text; --live-record. The research DBs are read from the
+--candidates; --text; --live-record; --offline. The research DBs are read from the
 repo's data/ (mount or symlink it elsewhere, e.g. on Colab).
 """
 import os as _os
@@ -99,7 +99,6 @@ class Ctx(object):
         self.cand_path = args.candidates or DEFAULTS["candidates"]
         self.text_path = args.text or DEFAULTS["text"]
         self.report_dir = args.report_dir or DEFAULTS["report_dir"]
-        self.live_path = args.live_record or DEFAULTS["live_record"]
         self.cfg = lib.validate_config(lib.read_json(self.config_path))
         self.pinned = (args.pinned_cache or os.environ.get("RESEARCH_PINNED_CACHE")
                        or os.path.join(tempfile.gettempdir(), "yentool_round4"))
@@ -458,7 +457,7 @@ def step_refresh(ctx, state):
     dest = os.path.join(DATA, "backup_research_%s" % old_end)
     if not ctx.args.dry_run and target > old_end:
         bk = lib.make_backup(files, dest, cfg["backup_free_factor"])
-        rec["backup"] = dict(status=bk["status"], dest=os.path.relpath(dest, ROOT),
+        rec["backup"] = dict(status=bk["status"], dest=lib.display_path(dest, ROOT),
                              mb=round(bk["bytes"] / 1e6))
         say("backup: %s -> %s" % (bk["status"], dest))
     try:
@@ -692,25 +691,29 @@ def step_parity(ctx, state):
 
 
 # ============================================================== baseline
-def read_live_record(path, data_end):
-    if not os.path.exists(path):
-        return None
-    try:
-        meta = lib.read_json(path).get("meta", {})
-        lr = meta.get("live_record") or {}
-        tr = lr.get("tradable") or {}
-    except ValueError:
-        return None
-    if not lr:
-        return None
-    through = lr.get("through")
-    stale = bool(through and data_end and through < (
-        datetime.strptime(data_end, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d"))
-    return dict(since=lr.get("since"), through=through, closed=tr.get("closed"),
-                open=tr.get("open"), win_pct=tr.get("win_pct"),
-                mean_pct=tr.get("mean_pct"), sum_pct=tr.get("sum_pct"),
-                source=(os.path.relpath(path, ROOT) if path.startswith(ROOT) else path).replace("\\", "/"),
-                stale=stale)
+def _http_fetch(url, timeout=20):
+    """Download a small public file (stdlib only). Raises on any failure."""
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "yentool-research-monthly"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def read_live_record(ctx, data_end, fetch=None):
+    """--live-record PATH wins (no download). Otherwise the cloud copy named
+    by config live_record_url (kept in the run cache dir), falling back to
+    the local mobile/scan_result.json. --offline skips the download;
+    --no-refresh does not (it is one small file)."""
+    if ctx.args.live_record:
+        return lib.load_live_record(None, ctx.args.live_record, data_end, None, root=ROOT)
+    url = ctx.cfg.get("live_record_url")
+    if getattr(ctx.args, "offline", False) and url:
+        fetch = None
+    elif fetch is None:
+        fetch = _http_fetch
+    save_to = os.path.join(ctx.cache_dir, "live_record_download.json") if url else None
+    return lib.load_live_record(url, DEFAULTS["live_record"], data_end, fetch,
+                                save_to=save_to, root=ROOT)
 
 
 def _money_rows(r4, df, mcfg):
@@ -768,7 +771,7 @@ def step_baseline(ctx, state):
         windows=windows, money=money, drift=drift, gate=gate,
         provisional_total=int(prov.sum()), provisional_new=prov_new,
         provisional_list=["%s %s" % (t["sig"], t["sid"]) for i, t in enumerate(ts) if prov[i]][:30],
-        newly_complete=newly, live_record=read_live_record(ctx.live_path, de),
+        newly_complete=newly, live_record=read_live_record(ctx, de),
         exits=w0.groupby("window")["why"].value_counts().unstack(fill_value=0).to_dict("index"))
     for w in ("OLD", "REC", "NEW"):
         s = windows[w]
@@ -934,7 +937,9 @@ def build_parser():
     p.add_argument("--force-build", action="store_true", help="rebuild even if the cache matches")
     p.add_argument("--cache-dir"), p.add_argument("--pinned-cache")
     p.add_argument("--report-dir"), p.add_argument("--config")
-    p.add_argument("--candidates"), p.add_argument("--text"), p.add_argument("--live-record")
+    p.add_argument("--candidates"), p.add_argument("--text")
+    p.add_argument("--live-record", help="local scan_result.json (skips the download)")
+    p.add_argument("--offline", action="store_true", help="do not download the live record")
     p.add_argument("--month", help="YYYY-MM report month (default: this month)")
     p.add_argument("--today", help="YYYY-MM-DD, override the clock (tests)")
     p.add_argument("--only", help="candidates: run this id once, whatever its status; "

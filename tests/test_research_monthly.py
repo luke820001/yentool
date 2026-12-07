@@ -820,6 +820,141 @@ class TestReport(unittest.TestCase):
             self.assertIn("drift_verdict_" + v, TEXT)
 
 
+# ----------------------------------------------------------- live record
+def _scan_doc(through="2026-12-07", closed=13):
+    return {"meta": {"live_record": {
+        "since": "2026-06-25", "through": through,
+        "tradable": {"closed": closed, "open": 1, "win_pct": 53.8, "mean_pct": -2.74,
+                     "sum_pct": -35.6}}}}
+
+
+class TestLiveRecord(unittest.TestCase):
+    URL = "https://example.invalid/scan_result.json"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.local = os.path.join(self.tmp, "local_scan.json")
+        with open(self.local, "w", encoding="utf-8") as fh:
+            json.dump(_scan_doc("2026-09-23", 8), fh)
+
+    def test_download_wins_and_is_labelled_with_the_url_and_saved(self):
+        calls = []
+
+        def fetch(u):
+            calls.append(u)
+            return json.dumps(_scan_doc()).encode("utf-8")
+        save = os.path.join(self.tmp, "cache", "dl.json")
+        lr = lib.load_live_record(self.URL, self.local, "2026-12-07", fetch, save_to=save)
+        self.assertEqual(calls, [self.URL])
+        self.assertEqual(lr["source"], self.URL)
+        self.assertEqual((lr["closed"], lr["through"]), (13, "2026-12-07"))
+        self.assertFalse(lr["stale"])
+        self.assertNotIn("fallback", lr)
+        self.assertTrue(os.path.exists(save))
+
+    def test_download_failure_falls_back_to_local_and_says_so(self):
+        def boom(u):
+            raise OSError("no network")
+        lr = lib.load_live_record(self.URL, self.local, "2026-12-07", boom)
+        self.assertEqual(lr["fallback"], "download_failed")
+        self.assertEqual(lr["closed"], 8)
+        self.assertTrue(lr["stale"])
+        self.assertEqual(lr["source"], "local_scan.json")     # file name only
+        body = lib.render_report(_full_state(baseline=dict(
+            _full_state()["baseline"], live_record=lr)), TEXT)
+        self.assertIn(TEXT["live_why_download_failed"], body)
+        self.assertIn(TEXT["live_fallback"].split("{")[0], body)
+        self.assertIn(TEXT["live_stale"].split("{")[0], body)
+
+    def test_unparseable_download_falls_back(self):
+        for raw in (b"not json", b"{}", json.dumps({"meta": {}}).encode()):
+            lr = lib.load_live_record(self.URL, self.local, "2026-12-07", lambda u, r=raw: r)
+            self.assertEqual(lr["fallback"], "parse_failed", raw)
+
+    def test_nothing_usable_is_none(self):
+        def boom(u):
+            raise OSError("x")
+        self.assertIsNone(lib.load_live_record(
+            self.URL, os.path.join(self.tmp, "missing.json"), "2026-12-07", boom))
+
+    def test_no_url_means_local_only_without_a_fallback_note(self):
+        lr = lib.load_live_record(None, self.local, "2026-12-07", None)
+        self.assertNotIn("fallback", lr)
+        self.assertEqual(lr["closed"], 8)
+
+    def _ctx(self, extra):
+        args = cli.build_parser().parse_args(
+            ["baseline", "--cache-dir", os.path.join(self.tmp, "c")] + extra)
+        return cli.Ctx(args)
+
+    def test_cli_offline_flag_skips_the_download_no_refresh_does_not(self):
+        calls = []
+
+        def fetch(u):
+            calls.append(u)
+            return json.dumps(_scan_doc()).encode("utf-8")
+        ctx = self._ctx(["--no-refresh"])
+        ctx.cfg["live_record_url"] = self.URL
+        lr = cli.read_live_record(ctx, "2026-12-07", fetch=fetch)
+        self.assertEqual(calls, [self.URL])
+        self.assertEqual(lr["source"], self.URL)
+        self.assertTrue(os.path.exists(os.path.join(ctx.cache_dir, "live_record_download.json")))
+        calls[:] = []
+        ctx = self._ctx(["--offline"])
+        ctx.cfg["live_record_url"] = self.URL
+        cli.read_live_record(ctx, "2026-12-07", fetch=fetch)
+        self.assertEqual(calls, [])
+
+    def test_cli_explicit_path_overrides_and_never_downloads(self):
+        ctx = self._ctx(["--live-record", self.local])
+        ctx.cfg["live_record_url"] = self.URL
+
+        def fetch(u):
+            raise AssertionError("must not download")
+        lr = cli.read_live_record(ctx, "2026-12-07", fetch=fetch)
+        self.assertEqual(lr["closed"], 8)
+        self.assertEqual(lr["source"], "local_scan.json")
+
+    def test_shipped_config_names_the_published_file(self):
+        self.assertTrue(CFG["live_record_url"].startswith("https://"))
+        bad = copy.deepcopy(CFG)
+        bad["live_record_url"] = "C:/x/scan_result.json"
+        with self.assertRaises(lib.ConfigError):
+            lib.validate_config(bad)
+
+
+class TestNoLocalPathsInReport(unittest.TestCase):
+    def test_display_path(self):
+        root = os.path.join(tempfile.gettempdir(), "repo_root")
+        inside = os.path.join(root, "mobile", "scan_result.json")
+        self.assertEqual(lib.display_path(inside, root), "mobile/scan_result.json")
+        outside = os.path.join(tempfile.gettempdir(), "elsewhere", "scan.json")
+        self.assertEqual(lib.display_path(outside, root), "scan.json")
+        sibling = root + "_other"                     # shares a string prefix
+        self.assertEqual(lib.display_path(os.path.join(sibling, "a.json"), root), "a.json")
+        self.assertEqual(lib.display_path(root, root), "repo_root")
+
+    def test_safe_rel(self):
+        self.assertEqual(lib.safe_rel(r"data\backup_research_x"), "data/backup_research_x")
+        self.assertEqual(lib.safe_rel(r"C:\Users\someone\a.json"), "a.json")
+        self.assertEqual(lib.safe_rel("/home/someone/a.json"), "a.json")
+        self.assertEqual(lib.safe_rel("https://host/a.json"), "https://host/a.json")
+
+    def test_rendered_report_has_no_drive_letter_or_profile_path(self):
+        import re
+        st = _full_state()
+        st["baseline"]["live_record"]["source"] = r"C:\Users\someone\AppData\x\scan.json"
+        st["refresh"]["backup"]["dest"] = r"D:\somewhere\data\backup_research_2026-09-09"
+        body = lib.render_report(st, TEXT)
+        self.assertIsNone(re.search(r"[A-Za-z]:[\\/]", body.replace("https://", "")))
+        for needle in ("Users", "AppData", "someone"):
+            self.assertNotIn(needle, body)
+        # a real path inside the repo stays readable
+        st["baseline"]["live_record"]["source"] = "mobile/scan_result.json"
+        self.assertIn("mobile/scan_result.json", lib.render_report(st, TEXT))
+
+
 class TestHistoryAndMonthOverwrite(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

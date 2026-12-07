@@ -119,6 +119,9 @@ def validate_config(cfg):
     c = cfg.get("candidates") or {}
     need("candidates.min_post_trades", isinstance(c.get("min_post_trades"), int)
          and c["min_post_trades"] >= 1, "must be an int >= 1")
+    url = cfg.get("live_record_url")
+    need("live_record_url", url is None or (isinstance(url, str) and url.startswith("https://")),
+         "must be an https:// URL (or absent)")
     r = cfg.get("refresh") or {}
     for k in ("min_session_ratio", "backup_free_factor", "basis_tolerance"):
         need("refresh.%s" % k, isinstance(r.get(k), (int, float)) and r[k] > 0,
@@ -126,6 +129,93 @@ def validate_config(cfg):
     if errs:
         raise ConfigError("research_monthly.json invalid: " + "; ".join(errs))
     return cfg
+
+
+def display_path(path, root=ROOT):
+    """What a report may print for a file: the path relative to the repo
+    root (forward slashes) when it is inside it, else only the file name.
+    Never an absolute local path (the repo is public)."""
+    if not path:
+        return "-"
+    ap = os.path.abspath(str(path))
+    ar = os.path.abspath(str(root))
+    try:
+        inside = os.path.commonpath([os.path.normcase(ap), os.path.normcase(ar)]) == os.path.normcase(ar)
+    except ValueError:                      # different drives
+        inside = False
+    if inside and os.path.normcase(ap) != os.path.normcase(ar):
+        return os.path.relpath(ap, ar).replace("\\", "/")
+    return os.path.basename(ap.rstrip("\\/")) or "-"
+
+
+def safe_rel(text):
+    """Render-time guard: forward slashes, and an absolute path (drive letter
+    or leading slash) collapses to its file name."""
+    s = str(text).replace("\\", "/")
+    if re.match(r"^[A-Za-z]:|^/", s):
+        s = s.rstrip("/").rsplit("/", 1)[-1]
+    return s
+
+
+def parse_live_record(doc, data_end, source):
+    """meta.live_record of a scan_result.json document -> the dict the report
+    prints, or None when the document carries no live record."""
+    if not isinstance(doc, dict):
+        return None
+    lr = (doc.get("meta") or {}).get("live_record") or {}
+    tr = lr.get("tradable") or {}
+    if not lr:
+        return None
+    through = lr.get("through")
+    stale = bool(through and data_end and through < (
+        datetime.strptime(data_end, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d"))
+    return dict(since=lr.get("since"), through=through, closed=tr.get("closed"),
+                open=tr.get("open"), win_pct=tr.get("win_pct"),
+                mean_pct=tr.get("mean_pct"), sum_pct=tr.get("sum_pct"),
+                source=source, stale=stale)
+
+
+def load_live_record(url, local_path, data_end, fetch, save_to=None, root=ROOT):
+    """Live record, cloud copy first.
+    url:        published scan_result.json (None = local file only);
+    fetch:      callable(url) -> bytes (injected; tests never hit the network);
+    save_to:    where to keep the downloaded copy (inside the run cache dir).
+    Falls back to local_path when the download or parse fails; the dict then
+    carries fallback=<code> (download_failed | parse_failed | offline) so the
+    report says so. Returns None when there is no usable record at all."""
+    why = None
+    if url and fetch is not None:
+        try:
+            raw = fetch(url)
+            doc = json.loads(raw.decode("utf-8"))
+            lr = parse_live_record(doc, data_end, url)
+            if lr is None:
+                why = "parse_failed"
+            else:
+                if save_to:
+                    try:
+                        os.makedirs(os.path.dirname(save_to), exist_ok=True)
+                        with open(save_to, "wb") as fh:
+                            fh.write(raw)
+                    except OSError:
+                        pass                # keeping a copy is a convenience
+                return lr
+        except (ValueError, UnicodeDecodeError):
+            why = "parse_failed"
+        except Exception:                   # urllib / socket / timeout
+            why = "download_failed"
+    elif url:
+        why = "offline"
+    if local_path and os.path.exists(local_path):
+        try:
+            lr = parse_live_record(read_json(local_path), data_end,
+                                   display_path(local_path, root))
+        except ValueError:
+            lr = None
+        if lr is not None and why:
+            lr["fallback"] = why
+        return lr
+    return None
 
 
 def validate_candidates(doc, today, root=ROOT):
@@ -809,7 +899,7 @@ def render_report(state, text):
             L.append("- " + T["taiex_line"].format(end=ref["taiex_end"]))
         if ref.get("backup"):
             L.append("- " + T["backup_" + ref["backup"]["status"]].format(
-                dest=ref["backup"].get("dest", "-"), mb=ref["backup"].get("mb", 0)))
+                dest=safe_rel(ref["backup"].get("dest", "-")), mb=ref["backup"].get("mb", 0)))
     else:
         L.append(T["data_none"])
     L.append("")
@@ -916,7 +1006,11 @@ def render_report(state, text):
                 since=lr.get("since"), through=lr.get("through"),
                 closed=lr.get("closed"), win=_fmt(lr.get("win_pct")),
                 mean=_fmt(lr.get("mean_pct"), 2, True),
-                src=lr.get("source", "-")))
+                src=safe_rel(lr.get("source", "-"))))
+            if lr.get("fallback"):
+                L.append("")
+                L.append(T["live_fallback"].format(
+                    why=T["live_why_" + lr["fallback"]], src=safe_rel(lr.get("source", "-"))))
             if lr.get("stale"):
                 L.append("")
                 L.append(T["live_stale"].format(through=lr.get("through"),
