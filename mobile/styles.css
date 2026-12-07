@@ -147,6 +147,9 @@ body {
   font-size: 13px; line-height: 1.5; border-left: 3px solid var(--dim);
 }
 .pending li.p-d10   { border-left-color: var(--gold); }
+.pending li.p-d10_next { border-left-color: var(--dim); }
+.pending li.p-late, .pending li.p-tp { border-left-color: var(--gold); }
+.pending li.p-cap, .pending li.p-past_cap { border-left-color: var(--red); font-weight: 600; }
 .pending li.p-gap   { border-left-color: var(--orange); }
 .pending li.p-trail { border-left-color: var(--accent); }
 .pending li.p-stop  { border-left-color: var(--red); }

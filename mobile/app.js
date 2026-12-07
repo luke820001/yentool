@@ -2285,6 +2285,94 @@ function tomorrowOrders(pos, plan, dayIdx, horizon) {
     `<div class="plan">時間：${esc(rv.time)}</div>` + ride;
 }
 
+// --- the shipped rule, replayed from the owner's OWN fill ------------------------
+// scanner/exit_rules.replay_exit as tools/ledger_audit.py runs it (fill = the
+// first bar's open, hold 10, ride to 20), ported over what the phone has:
+// closes and the published day range. It does NOT have opens, so
+//   * a gap through a level books the LEVEL, not the (worse) open: stop / lock /
+//     take-profit prices are exact only on days that did not gap through them;
+//   * the late profit-take, which sells at the NEXT open, books no price at all;
+// and it returns null (not a guess) when the feed has no ranges, the fill is
+// older than the 30 published sessions, or the stock has no bars after it.
+// A bar without a published range is skipped, exactly as the backend skips a bar
+// with a NaN high or low. The market leg of the ride is meta.market_leg, as in
+// rideState; an unknown date is "leg off", as in the backend.
+function sessionBars(sid, fromDate) {
+  const q = STATE.quotes;
+  const ss = q && Array.isArray(q.sessions) ? q.sessions : [];
+  if (!ss.length || !q.ranges || q.range_enc !== RANGE_ENC) return null;
+  if (String(fromDate) < ss[0]) return null;
+  const i0 = ss.findIndex((d) => d >= fromDate);
+  if (i0 < 0) return null;
+  const series = q.closes && q.closes[String(sid)];
+  if (!series) return null;
+  const r = q.ranges[String(sid)];
+  const bars = [];
+  for (let i = i0; i < ss.length; i++) {
+    const c = cents(series[i]);
+    const up = Array.isArray(r) ? r[2 * i] : null, dn = Array.isArray(r) ? r[2 * i + 1] : null;
+    const ranged = c !== null && Number.isInteger(up) && Number.isInteger(dn);
+    bars.push({ date: ss[i], c, hi: ranged ? c + up : null, lo: ranged ? c - dn : null });
+  }
+  return bars;
+}
+
+function ruleWalk(sid, fillDate, fillCents, rule) {
+  if (!(fillCents > 0)) return null;
+  const bars = sessionBars(sid, fillDate);
+  if (!bars || !bars.length) return null;
+  const R = Object.assign({ hold: STRATEGY.horizon, cap: STRATEGY.cap }, rule || {});
+  const mult = (m) => divRound(fillCents * m, 1000);
+  let stopM = PLAN_MILLI.stop, armed = false, lateDue = false;
+  const n = Math.min(R.cap, bars.length);
+  const out = { exited: false, reason: "", date: "", bar: null, price: null, armed: false,
+                late_due: false, stop: mult(stopM), bars: n, entry_date: bars[0].date };
+  const book = (i, price, reason) => Object.assign(out, {
+    exited: true, reason, date: bars[i].date, bar: i + 1, price, armed, late_due: false, stop: mult(stopM) });
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    if (b.hi === null || b.lo === null) continue;          // the backend skips it too
+    if (lateDue) return book(i, null, "late");             // a market sell at this open
+    // the stop carried IN to this bar, then the target (exact ratios, like the backend)
+    if (b.lo * 1000 <= fillCents * stopM) return book(i, mult(stopM), armed ? "lock" : "stop");
+    if (b.hi * 1000 >= fillCents * PLAN_MILLI.target) return book(i, mult(PLAN_MILLI.target), "tp");
+    if (!armed && b.c * 1000 >= fillCents * PLAN_MILLI.arm) {
+      armed = true; stopM = Math.max(stopM, PLAN_MILLI.lock);
+    }
+    if (i + 1 >= STRATEGY.lateFrom && b.c * 1000 >= fillCents * PLAN_MILLI.late) lateDue = true;
+    if (i >= R.hold - 1) {
+      let keep = false;
+      if (i < R.cap - 1) {
+        const win = bars.slice(Math.max(0, i - 4), i + 1);
+        const own = win.every((x) => x.c !== null) &&
+          b.c * win.length > win.reduce((a, x) => a + x.c, 0);
+        keep = own || marketLegFor(b.date) === true;
+      }
+      if (!keep) return book(i, b.c, "time");
+    }
+  }
+  out.armed = armed; out.late_due = lateDue; out.stop = mult(stopM);
+  return out;
+}
+
+// The first buy of the CURRENT cycle (after the last time shares reached zero):
+// every plan level is anchored to it, and `opened_session` is not reset by a
+// reopened position.
+function cycleFill(pos) {
+  const list = currentExecutions((STATE.execsByPos || {})[pos.position_id] || []);
+  let shares = 0, first = null;
+  for (const e of list) {
+    if (e.side === "BUY") {
+      if (shares === 0) first = e;
+      shares += e.shares;
+    } else {
+      shares -= e.shares;
+      if (shares <= 0) { shares = 0; first = null; }
+    }
+  }
+  return first ? { date: first.session_date, price_cents: first.price_cents } : null;
+}
+
 // The one place that decides what needs a human today (report 7.2).
 function pendingItems() {
   const out = [];
@@ -2304,17 +2392,72 @@ function pendingItems() {
       continue;
     }
     const horizon = pos.horizon_days || STRATEGY.horizon;
+    const cap = pos.cap_days || STRATEGY.cap;
     const plan = activePlan(pos);
-    if (m.day_index !== null && m.day_index >= horizon && pos.open_shares > 0) {
-      // A position the rule keeps (own 5-day mean or the market leg) is not
-      // waiting for a sell to be logged; say what it IS waiting for.
-      const keeps = plan && plan.riding;
+    const day = m.day_index;
+    // 2026-12-07: the owner's reminders, on the rule's own calendar and levels,
+    // counted from the owner's OWN first fill -- an off-rule position is held
+    // to the same rule from the price actually paid.
+    if (day !== null && pos.open_shares > 0) {
+      if (day > cap) {
+        out.push({
+          kind: "past_cap", pos,
+          text: `${name}：已持有第 ${day} 個交易日，超過最晚持有日（第 ${cap} 天）${day - cap} 天，規則早該出場，請立刻處理`,
+        });
+      } else if (day === cap) {
+        out.push({
+          kind: "cap", pos,
+          text: `${name}：第 ${day} 天已到最晚持有日（第 ${cap} 天）：規則於今天收盤出場，尚未登錄賣出`,
+        });
+      } else if (day >= horizon) {
+        // A position the rule keeps (own 5-day mean or the market leg) is not
+        // waiting for a sell to be logged; say what it IS waiting for.
+        const keeps = plan && plan.riding;
+        const late = day - horizon;
+        out.push({
+          kind: "d10", pos,
+          text: keeps
+            ? `${name}：第 ${day} 個交易日已過計畫（${horizon} 天），規則續抱中（${
+              plan.ride_via === "own" ? "收盤站上自己的 5 日均價" : "大盤回檔"}），收盤後再確認`
+            : (late > 0
+              ? `${name}：第 ${day} 個交易日，已逾計畫的第 ${horizon} 天 ${late} 天，尚未登錄賣出`
+              : `${name}：第 ${day} 個交易日已到（計畫 ${horizon} 天），尚未登錄賣出`),
+        });
+      } else if (day === horizon - 1) {
+        out.push({
+          kind: "d10_next", pos,
+          text: `${name}：第 ${day} 天；下一個收盤就是計畫出場日（第 ${horizon} 天），收盤沒站上自己的 5 日均價、大盤也沒回檔就出場`,
+        });
+      }
+    }
+    // The rule's price exits, walked from the owner's fill over the published
+    // day range (ruleWalk). Null when the feed has no ranges or the fill is
+    // older than the window: the older close-only stop test below then speaks.
+    const fillOf = cycleFill(pos);
+    const walk = fillOf && pos.open_shares > 0 ? ruleWalk(pos.stock_id, fillOf.date, fillOf.price_cents) : null;
+    let walkSaid = false;
+    if (walk && walk.exited && (walk.reason === "stop" || walk.reason === "lock")) {
+      walkSaid = true;
       out.push({
-        kind: "d10", pos,
-        text: keeps
-          ? `${name}：第 ${m.day_index} 個交易日已過計畫（${horizon} 天），規則續抱中（${
-            plan.ride_via === "own" ? "收盤站上自己的 5 日均價" : "大盤回檔"}），收盤後再確認`
-          : `${name}：第 ${m.day_index} 個交易日已到（計畫 ${horizon} 天），尚未登錄賣出`,
+        kind: "stop", pos,
+        text: `${name}：規則的${walk.reason === "lock" ? "鎖利價" : "停損價"} ${fmtPrice(walk.price)} 在 ${walk.date} 已被碰到（盤中），` +
+          `規則當天就出場了，你還持有`,
+      });
+    } else if (walk && walk.exited && walk.reason === "tp") {
+      out.push({
+        kind: "tp", pos,
+        text: `${name}：規則的停利價 ${fmtPrice(walk.price)} 在 ${walk.date} 已被碰到（盤中），規則當天就出場了，你還持有`,
+      });
+    } else if (walk && walk.exited && walk.reason === "late") {
+      out.push({
+        kind: "late", pos,
+        text: `${name}：${walk.date} 開盤是規則的「後期收利」出場點（前一天收盤高於成交價 +${STRATEGY.lateGainPct}%），你還持有`,
+      });
+    } else if (walk && !walk.exited && walk.late_due) {
+      out.push({
+        kind: "late", pos,
+        text: `${name}：收盤高於成交價 +${STRATEGY.lateGainPct}%（第 ${STRATEGY.lateFrom} 天起規則）：下一個交易日開盤收下` +
+          (day !== null && day >= horizon ? "；這條優先於續抱" : ""),
       });
     }
     if (m.data_status === "missing") {
@@ -2334,7 +2477,7 @@ function pendingItems() {
         text: `${name}：鎖利條件已成立（曾達 ${fmtPrice(plan.highest_close)}），查看下個交易日計畫`,
       });
     }
-    if (plan && m.close_price !== null && m.close_price <= plan.stop) {
+    if (plan && !walkSaid && m.close_price !== null && m.close_price <= plan.stop) {
       out.push({
         kind: "stop", pos,
         text: `${name}：收盤 ${fmtPrice(m.close_price)} 已在有效停損 ${fmtPrice(plan.stop)} 之下，請確認出場計畫`,
@@ -2556,7 +2699,8 @@ function renderToday() {
   const reg = regimeView();
   const m = STATE.meta;
   const horizon = STRATEGY.horizon;
-  const d10 = pending.filter((p) => p.kind === "d10").length;
+  // the time-exit family: due, kept by the ride, at the cap, past the cap
+  const d10 = pending.filter((p) => p.kind === "d10" || p.kind === "cap" || p.kind === "past_cap").length;
 
   const head = `
     <div class="asof-block">

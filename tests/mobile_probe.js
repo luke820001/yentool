@@ -1817,6 +1817,120 @@ async function main() {
                 return c.ok && c.value.checks === undefined; })());
   }
 
+  // --- S. exit reminders: the rule's calendar and levels, from the owner's fill --
+  // Fill 100.00 on session 1. Each scene builds the published closes and day
+  // range, the owner's mark per session, and asks pendingItems() what the phone
+  // says. Reminders count from the owner's OWN fill (an off-rule position is held
+  // to the same rule), and a payload without ranges falls back to the old
+  // close-only behaviour byte for byte.
+  {
+    const env = await boot(LIVE);
+    const Y = env.YT;
+    const S = Y.STATE;
+    const D = (k) => addDays("2026-11-02", k);
+    // closes in cents per bar; lo/hi default to the close +/- 0.50
+    const scene = (closes, over, opt) => {
+      const o = Object.assign({ lows: {}, highs: {}, ranges: true, fill: 10000, fillDay: 0, off: false, leg: undefined }, opt || {});
+      const n = closes.length;
+      const ss = []; for (let k = 0; k < Math.max(n, 3); k++) ss.push(D(k));
+      const q = { as_of: ss[ss.length - 1], sessions: ss, closes: { "2330": closes.map((c) => c / 100) }, names: {}, price_basis: "unverified", scope: "universe", count: 1 };
+      if (o.ranges) {
+        q.range_enc = "close_offset_cents"; q.ranges = { "2330": [] };
+        closes.forEach((c, k) => {
+          const hi = o.highs[k] !== undefined ? o.highs[k] : c + 50, lo = o.lows[k] !== undefined ? o.lows[k] : c - 50;
+          q.ranges["2330"].push(hi - c, c - lo);
+        });
+      }
+      S.quotes = q;
+      if (o.leg === undefined) delete S.meta.market_leg; else S.meta.market_leg = o.leg;
+      const pos = { position_id: "ps", stock_id: "2330", stock_name: "測試股", market: "TSE", status: "open",
+        open_shares: 1000, avg_cost: o.fill, first_buy_price: o.fill, cost_basis: o.fill * 1000, realized_net: 0,
+        opened_session: D(o.fillDay), cycle_buys: 1, horizon_days: 10, cap_days: 20,
+        origin: o.off ? "manual" : "recommended", recommendation_id: o.off ? null : "rec-x",
+        initial_buy_price: o.off ? null : 15000 };
+      S.positions = [pos];
+      S.execsByPos = { ps: [{ execution_id: "e1", position_id: "ps", side: "BUY", session_date: D(o.fillDay), executed_at: "",
+        recorded_at: "", shares: 1000, price_cents: o.fill, fee_cents: 0, tax_cents: 0, is_current: 1 }] };
+      S.marksByPos = { ps: closes.map((c, k) => ({ position_id: "ps", session_date: D(k), day_index: k - o.fillDay + 1, close_price: c,
+        data_status: "current", price_source: "quote", total_book: 0, total_gross: 0, day_pnl_gross: 0, net_if_liquidated: 0 })).filter((m) => m.day_index >= 1) };
+      return Y.pendingItems().filter((x) => x.pos.position_id === "ps");
+    };
+    // trail / add / gap are the older reminders and are not under test here
+    const kinds = (list) => list.map((x) => x.kind).filter((k) => !["trail", "add", "gap"].includes(k)).sort().join(",");
+    const flat = (n, c) => new Array(n).fill(c || 10000);
+
+    // the time exit's calendar
+    ok("S1 day 7 and 8: nothing to say", kinds(scene(flat(7))) === "" && kinds(scene(flat(8))) === "", kinds(scene(flat(8))));
+    let g = scene(flat(9));
+    ok("S1 day 9: the next close is the plan's exit day", kinds(g) === "d10_next" && g[0].text.includes("下一個收盤就是計畫出場日"), JSON.stringify(g.map((x) => x.text)));
+    g = scene(flat(10));
+    ok("S1 day 10: due, not yet logged", kinds(g) === "d10" && g[0].text.includes("尚未登錄賣出") && !g[0].text.includes("已逾"), JSON.stringify(g.map((x) => x.text)));
+    g = scene(flat(12));
+    ok("S1 day 12: overdue by two days, still the same kind", kinds(g) === "d10" && g[0].text.includes("已逾計畫的第 10 天 2 天"), JSON.stringify(g.map((x) => x.text)));
+    const rising = []; for (let k = 0; k < 21; k++) rising.push(10000 + k * 4);
+    g = scene(rising.slice(0, 19));
+    ok("S2 day 19 riding on its own mean: the ordinary riding line, no cap yet", kinds(g) === "d10" && g[0].text.includes("規則續抱中"), JSON.stringify(g.map((x) => x.text)));
+    g = scene(rising.slice(0, 20));
+    ok("S2 day 20: the ride cap is reached today", kinds(g) === "cap" && g[0].text.includes("最晚持有日（第 20 天）"), JSON.stringify(g.map((x) => x.text)));
+    g = scene(rising);
+    ok("S2 day 21: held past the cap, by how many days", kinds(g) === "past_cap" && g[0].text.includes("超過最晚持有日（第 20 天）1 天"), JSON.stringify(g.map((x) => x.text)));
+    ok("S2 the overview's D10 chip counts the time-exit family", (() => {
+      scene(rising.slice(0, 20));
+      S.page = "today"; Y.render();
+      return env.els["page-today"].innerHTML.includes("D10到期 1");
+    })());
+
+    // price exits, from the owner's fill, over the published day range
+    g = scene([9900, 9900, 9900, 9900], {}, { lows: { 2: 7900 } });
+    ok("S3 an intraday low through the -20% stop is reported even though every close was above it",
+       kinds(g) === "stop" && g[0].text.includes("停損價 80.00") && g[0].text.includes(D(2)) && g[0].text.includes("你還持有"), JSON.stringify(g.map((x) => x.text)));
+    ok("S3 the same data with no ranges (old feed) raises nothing: closes alone never touched the stop",
+       kinds(scene([9900, 9900, 9900, 9900], {}, { ranges: false })) === "");
+    g = scene([10000, 10300, 10300, 10300], {}, { lows: { 3: 10150 } });
+    ok("S3 a close at +2.5% arms the lock; a later low under +2% is a lock exit", kinds(g) === "stop" && g[0].text.includes("鎖利價 102.00") && g[0].text.includes(D(3)), JSON.stringify(g.map((x) => x.text)));
+    ok("S3 the lock is not active on the arming day itself", kinds(scene([10000, 10300, 10300], {}, { lows: { 1: 10150 } })) === "");
+    g = scene([10000, 10000, 10000], {}, { highs: { 2: 12000 } });
+    ok("S3 the +20% target touched intraday", kinds(g) === "tp" && g[0].text.includes("停利價 120.00"), JSON.stringify(g.map((x) => x.text)));
+    ok("S3 one cent short of the target is nothing", kinds(scene([10000, 10000, 10000], {}, { highs: { 2: 11999 } })) === "");
+    ok("S3 one cent above the stop is nothing", kinds(scene([9900, 9900], {}, { lows: { 1: 8001 } })) === "");
+    ok("S3 exactly the stop is a stop (the backend compares <=)", kinds(scene([9900, 9900], {}, { lows: { 1: 8000 } })) === "stop");
+    // the late profit-take
+    const up = (n) => new Array(n).fill(10200);
+    ok("S4 day 7 above +1%: not yet (the rule starts on day 8)", kinds(scene(up(7))) === "");
+    g = scene(up(8));
+    ok("S4 day 8 above +1%: sell at the next open", kinds(g) === "late" && g[0].text.includes("下一個交易日開盤收下") && !g[0].text.includes("優先於續抱"), JSON.stringify(g.map((x) => x.text)));
+    g = scene(up(9));
+    ok("S4 day 9: the open after the late close is the rule's exit point", kinds(g).includes("late") && g.find((x) => x.kind === "late").text.includes(D(8)), JSON.stringify(g.map((x) => x.text)));
+    ok("S4 day 8 at exactly +1%: the late take fires; one cent short does not",
+       kinds(scene(new Array(8).fill(10100))) === "late" && kinds(scene(new Array(8).fill(10099))) === "");
+
+    // reminders come from the owner's fill, not the recommendation's price
+    g = scene([9900, 9900, 9900], {}, { lows: { 1: 11900 }, fill: 15000, off: true });
+    ok("S5 an off-rule position at its own 150.00 fill: -20% is 120.00", kinds(g) === "stop" && g[0].text.includes("停損價 120.00"), JSON.stringify(g.map((x) => x.text)));
+    ok("S5 the recommendation's 150.00 was not used for a recommended position either (fill 100)",
+       kinds(scene([9900, 9900, 9900], {}, { lows: { 1: 11900 } })) === "");
+    // a fill older than the 30 published sessions
+    ok("S5 a fill outside the published window falls back, it does not guess",
+       (() => { const l = scene([9900, 9900, 9900], {}, { lows: { 1: 100 } }); S.execsByPos.ps[0].session_date = "2026-01-02"; return kinds(Y.pendingItems().filter((x) => x.pos.position_id === "ps")) === ""; })());
+    // old payload: the close-only stop test is what it was
+    g = scene([9000, 7900, 7900, 7900], {}, { ranges: false });
+    ok("S6 old feed, close under the stop: the old close-based reminder, unchanged wording",
+       kinds(g) === "stop" && g[0].text.includes("已在有效停損") && g[0].text.includes("請確認出場計畫"), JSON.stringify(g.map((x) => x.text)));
+    g = scene([9000, 7900, 7900, 7900], {}, { lows: { 1: 7800, 2: 7800, 3: 7800 } });
+    ok("S6 new feed, same bars: ONE stop reminder, the rule's, not a duplicate",
+       kinds(g) === "stop" && g[0].text.includes("在 " + D(1) + " 已被碰到"), JSON.stringify(g.map((x) => x.text)));
+    ok("S6 old feed d10 line is the same as before (no new kinds on day 10)",
+       kinds(scene(flat(10), {}, { ranges: false })) === "d10");
+    // a bar with no published range is skipped, like the backend's NaN bar
+    g = scene([9900, 9900, 9900], {}, { lows: { 1: 7000 } });
+    ok("S7 sanity: the low on bar 2 is what raised it", kinds(g) === "stop");
+    {
+      const q = S.quotes; q.ranges["2330"][2] = null; q.ranges["2330"][3] = null;       // bar 2 has no range
+      ok("S7 a bar with no range is skipped, so its low cannot raise a stop",
+         kinds(Y.pendingItems().filter((x) => x.pos.position_id === "ps")) === "");
+    }
+  }
+
   const out = { pass, fail: failures.length, failures, grid_cases: gridCases, plan_cases: planCases,
                 trade_cases: tradeCases, recon_cases: reconCases,
                 crash_cases: crashCases };
