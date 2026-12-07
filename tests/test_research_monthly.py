@@ -569,6 +569,34 @@ class TestAlignNewRows(unittest.TestCase):
         self.assertEqual(len(rows), 0)
 
 
+class TestFrozenPartGuards(unittest.TestCase):
+    def test_new_stock_rows_start_after_the_freeze(self):
+        df = _tail(40).assign(stock_id="9")
+        rows = lib.new_stock_rows(df, df["date"].iloc[20], df["date"].iloc[35])
+        self.assertTrue((rows["date"] > df["date"].iloc[20]).all())
+        self.assertEqual(rows["date"].max(), df["date"].iloc[35])
+        self.assertEqual(len(rows), 15)
+
+    def test_fingerprint_detects_a_touched_old_bar_but_not_new_ones(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        db = os.path.join(tmp, "a.db")
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE data (date TEXT, stock_id TEXT, open REAL, high REAL, "
+                    "low REAL, close REAL, volume_share INTEGER)")
+        con.executemany("INSERT INTO data VALUES (?,?,?,?,?,?,?)",
+                        [("2026-09-0%d" % d, "1", 1, 2, 0.5, 1.5, 100) for d in range(1, 10)])
+        con.commit()
+        fp = lib.frozen_fingerprint(db, "2026-09-09")
+        con.execute("INSERT INTO data VALUES ('2026-09-10','1',1,2,0.5,1.5,100)")
+        con.commit()
+        self.assertEqual(lib.frozen_fingerprint(db, "2026-09-09"), fp)       # newer bar: same
+        con.execute("UPDATE data SET close = 1.6 WHERE date = '2026-09-03'")
+        con.commit()
+        self.assertNotEqual(lib.frozen_fingerprint(db, "2026-09-09"), fp)    # old bar touched
+        con.close()
+
+
 class TestCheckSessions(unittest.TestCase):
     OLD = "2026-09-09"
 

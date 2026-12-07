@@ -227,6 +227,8 @@ def _fetch_with_backoff(tmap, lookback, tries=3):
         res = fetch_yfinance_batch(tmap, lookback_days=lookback)
         if res:
             return res
+        if k == tries - 1:
+            break
         wait = (20, 60, 120)[min(k, 2)]
         say("    empty batch (rate limit?) -- backing off %ds" % wait)
         time.sleep(wait)
@@ -336,8 +338,7 @@ def topup_prices(ctx, rec, old_end, target, dry_run):
             if info.get("spread", 0) > 0.01:
                 stats["inconsistent"].append(sid)
         for sid in sorted(newfetched):
-            d = newfetched[sid]
-            d = d[d["date"] <= target]
+            d = lib.new_stock_rows(newfetched[sid], old_end, target)
             if len(d):
                 stats["rows"] += _insert_rows(con, _add_derived(d))
                 stats["new_stocks"] += 1
@@ -470,6 +471,13 @@ def step_refresh(ctx, state):
             rec["taiex_end"] = tx["end"]
             say("taiex csv: +%d rows, ends %s" % (tx["rows"], tx["end"]))
             bad = check_and_trim(ctx, rec, old_end, plan)
+            bk_db = os.path.join(dest, os.path.basename(PRICES_DB))
+            if os.path.exists(bk_db):
+                same = (lib.frozen_fingerprint(PRICES_DB, old_end)
+                        == lib.frozen_fingerprint(bk_db, old_end))
+                rec["frozen_unchanged"] = same
+                if not same:
+                    bad.append("bars dated <= %s differ from the pre-refresh backup" % old_end)
         else:
             say("refresh: price DB already at %s (target %s)" % (old_end, target))
             rec["new_end"] = old_end
@@ -508,10 +516,17 @@ def step_build(ctx, state):
     uni = os.path.join(cache, "gate", "universe.pkl")
     cur = _stamp()
     if (not ctx.args.force_build and os.path.exists(uni) and os.path.exists(stamp_file)
-            and lib.read_json(stamp_file).get("data_end") == cur["data_end"]):
+            and lib.read_json(stamp_file).get("data_end") == cur["data_end"]
+            and lib.read_json(stamp_file).get("size") == cur["size"]):
         state["build"] = dict(status="reused", cache_dir=cache, seconds=0)
         say("build: reusing %s (built for data end %s)" % (cache, cur["data_end"]))
         return
+    # r4_common writes gate/universe.pkl only when it is ABSENT, so a rebuild
+    # into an existing dated cache would keep serving the previous universe
+    # (seen 2026-12-07: stale universe.pkl next to a fresh universe_*.pkl).
+    # This directory is the tool's own; the pinned cache is never passed here.
+    if os.path.exists(uni):
+        os.remove(uni)
     env = dict(os.environ, ROUND4_CACHE=cache, GATE_CACHE=os.path.join(cache, "gate"),
                PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
     cmd = [sys.executable, "-X", "utf8", os.path.join(RESEARCH_DIR, "r4_common.py"), "build"]

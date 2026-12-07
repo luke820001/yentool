@@ -522,6 +522,30 @@ def align_new_rows(old_tail, new_df, last_date, tol=0.003, vol_tol=0.02,
     return fresh, info
 
 
+def new_stock_rows(df, old_end, target):
+    """Rows of a stock that was NOT in the research DB at the freeze. Only
+    bars AFTER the old end are taken: a full 1500-day backfill would drop
+    never-stored stocks into the ranking pool of old signal days and shift
+    ranks inside the frozen window (seen 2026-12-07: two ranks and one extra
+    trade changed). New stocks therefore enter the research data from the
+    freeze on."""
+    return df[(df["date"] > old_end) & (df["date"] <= target)]
+
+
+def frozen_fingerprint(db_path, upto):
+    """Aggregates over every stored bar dated <= upto: equal fingerprints
+    (rows, per-column sums) of the live research DB and its pre-refresh
+    backup show the frozen part was not touched."""
+    con = sqlite3.connect("file:%s?mode=ro" % db_path.replace("\\", "/"), uri=True)
+    try:
+        return tuple(con.execute(
+            "SELECT COUNT(*), SUM(open), SUM(high), SUM(low), SUM(close), "
+            "SUM(volume_share), COUNT(DISTINCT stock_id) FROM data "
+            "WHERE SUBSTR(date,1,10) <= ?", (upto,)).fetchone())
+    finally:
+        con.close()
+
+
 def check_sessions(counts, taiex_dates, old_end, ref, min_ratio):
     """Are the sessions after `old_end` real, and is there a hole?
 
@@ -760,6 +784,13 @@ def render_report(state, text):
             added=ref.get("rows_added", 0), stocks=ref.get("stocks_touched", 0),
             rebased=ref.get("n_rebased", 0), phantom=len(ref.get("phantom", [])),
             behind=ref.get("stocks_behind", 0)))
+        if ref.get("frozen_unchanged") is not None:
+            L.append("")
+            L.append(T["data_frozen_ok" if ref["frozen_unchanged"] else "data_frozen_bad"])
+        if ref.get("repaired_prefreeze_rows"):
+            L.append("")
+            L.append(T["data_repair"].format(n=ref["repaired_prefreeze_rows"],
+                                             stocks=ref.get("n_new_stocks", 0)))
         L.append("")
         L.append(_row(T["data_cols"]))
         L.append(_row(["---"] * len(T["data_cols"])))
