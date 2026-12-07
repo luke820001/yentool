@@ -1170,6 +1170,23 @@ class ScannerApp(tk.Tk):
         self._regime_lbl.pack(fill=tk.X)
         self._update_regime_banner()
 
+        # Crash-entry sleeve line (meta.crash; DISPLAY ONLY -- a separate,
+        # capital-separated strategy, docs/STRATEGY.md 4). Never read by
+        # Buy_Ready / enter_ok / the regime advice / any badge. Click = details.
+        self._crash = {}
+        self._crash_var = tk.StringVar(value="")
+        self._crash_lbl = tk.Label(self, textvariable=self._crash_var,
+                                    bg=BG, fg=DIM, font=(FONT, 11),
+                                    anchor="w", justify=tk.LEFT, padx=20,
+                                    cursor="hand2")
+        self._crash_lbl.pack(fill=tk.X)
+        self._crash_lbl.bind("<Button-1>", lambda _e: self._show_crash_detail())
+        # one logical line; wrap instead of clipping when the window is narrow
+        self._crash_lbl.bind(
+            "<Configure>",
+            lambda e: self._crash_lbl.config(wraplength=max(200, e.width - 40)))
+        self._update_crash_banner()
+
         # Per-mode rule card (entry / stop / exit as validated on the ledger)
         self._rule_var = tk.StringVar(value="")
         self._rule_lbl = tk.Label(self, textvariable=self._rule_var,
@@ -1395,6 +1412,54 @@ class ScannerApp(tk.Tk):
         except Exception:
             self._regime_var.set("")
 
+    def _update_crash_banner(self, refresh=True):
+        """One line under the regime banner for the crash-entry sleeve.
+
+        Read in the same refresh path as the regime. Display only: nothing
+        here is read by the buy rule. Any failure shows the unknown wording
+        (orange), never a blank line and never an exception.
+        """
+        if refresh:
+            try:
+                from scanner.crash_signal import get_crash_signal
+                self._crash = get_crash_signal() or {}
+            except Exception:
+                self._crash = {}
+        try:
+            text, tone = _crash_line(self._crash)
+        except Exception:
+            text, tone = _CRASH_FALLBACK_HEADLINE, "warn"
+        try:
+            self._crash_var.set(text)
+            self._crash_lbl.config(
+                fg={"warn": ORANGE, "alert": ORANGE}.get(tone, DIM),
+                font=(FONT, 11, "bold") if tone == "alert" else (FONT, 11))
+        except Exception:
+            pass
+
+    def _show_crash_detail(self):
+        """Read-only popup: episode detail, historical table, limits."""
+        try:
+            body = _crash_detail_text(self._crash)
+            top = tk.Toplevel(self)
+            top.title("股災抄底艙（另一套策略，資金分開）")
+            top.configure(bg=BG)
+            top.geometry("820x560")
+            frame = tk.Frame(top, bg=BG)
+            frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            sb = ttk.Scrollbar(frame, orient=tk.VERTICAL)
+            txt = tk.Text(frame, wrap="word", bg=BG, fg="#E0E0E0",
+                          font=(FONT, 11), relief=tk.FLAT, padx=8, pady=6,
+                          yscrollcommand=sb.set)
+            sb.config(command=txt.yview)
+            sb.pack(side=tk.RIGHT, fill=tk.Y)
+            txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            txt.insert("1.0", body)
+            txt.config(state=tk.DISABLED)          # read-only
+            tk.Button(top, text="關閉", command=top.destroy).pack(pady=(0, 10))
+        except Exception:
+            pass
+
     def _enter_ok(self) -> bool:
         """The one field the buy rule gates on (TAIEX above BOTH 20 and 60MA).
         Unknown blocks -- same fail-closed reading as mark_buy_ready()."""
@@ -1423,6 +1488,7 @@ class ScannerApp(tk.Tk):
         badges must come from ONE snapshot, or they can disagree on screen."""
         _calendar(refresh=True)
         self._update_regime_banner()
+        self._update_crash_banner()
         if self._last_result is not None:
             self._render_result()
 

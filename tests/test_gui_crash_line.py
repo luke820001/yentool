@@ -234,6 +234,31 @@ class Detail(unittest.TestCase):
         self.assertTrue(body)
 
 
+class Wiring(unittest.TestCase):
+    """Source-level pins (no display needed): refreshed with the regime, and
+    never read by the buy rule's helpers."""
+
+    @staticmethod
+    def _body(src, header):
+        start = src.index(header)
+        end = src.find("\n    def ", start + 10)
+        return src[start:end if end > 0 else None]
+
+    def setUp(self):
+        from pathlib import Path
+        self.src = (Path(__file__).resolve().parent.parent / "gui" / "app.py").read_text(
+            encoding="utf-8")
+
+    def test_refreshed_after_a_scan_next_to_the_regime(self):
+        body = self._body(self.src, "def _after_scan_refresh")
+        self.assertLess(body.index("_update_regime_banner()"),
+                        body.index("_update_crash_banner()"))
+
+    def test_gate_helpers_never_read_the_crash_dict(self):
+        for header in ("def _enter_ok", "def _disturbed", "def _update_regime_banner"):
+            self.assertNotIn("crash", self._body(self.src, header).lower(), header)
+
+
 class Hygiene(unittest.TestCase):
     def test_this_file_is_ascii(self):
         from pathlib import Path
