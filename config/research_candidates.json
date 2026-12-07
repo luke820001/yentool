@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Pre-registered candidate queue for tools/research_monthly.py (report-only). Only status=watching entries are run. The tool may move a watching entry to awaiting_owner; it never writes adopted_by_owner and never touches scanner/. Add an entry BEFORE looking at its numbers; registered must not be in the future. See docs/research_automation.md.",
+  "note": "Pre-registered candidate queue for tools/research_monthly.py (report-only). Only status=watching entries are run. The tool may move a watching entry to awaiting_owner; it never writes adopted_by_owner and never touches scanner/. Add an entry BEFORE looking at its numbers; registered must not be in the future. See the research-automation guide under docs/.",
   "candidates": [
     {
       "id": "example-str20-floor",

@@ -2,6 +2,22 @@
 
 ---
 
+## 2026-12-07 （每月研究自動化：只出報告、從不改規則；研究資料補到 12-07；策略碼沒動）
+
+### research: `tools/research_monthly.py` 每月重新驗證現行規則並追蹤事先登記的候選
+
+- 子命令 `refresh` / `build` / `parity` / `baseline` / `candidates` / `report` / `all`；離開碼 0 正常、1 工具錯誤、2 重現不過或資料缺口、3 有警示或有候選等擁有者決定。邏輯在 `tools/research_monthly_lib.py`，所有中文都在 `config/research_report_text.json`，門檻在 `config/research_monthly.json`，候選清單在 `config/research_candidates.json`（目前只有一個停用的格式範例，沒有真正的候選：BACKTEST_LOG 裡沒有任何一條同時是「明確有希望、只差樣本」且「已有現成進場過濾條件」）。
+- `refresh` 只往後追加、第一次寫入前備份（`data/backup_research_2026-09-09/`，約 750 MB，不在 git）；新資料以重疊段的中位數比值換算回舊價格基準（97 檔有除權息／分割），單一交易寫入，休市日假資料刪除，凍結日以前的資料與備份逐位比對。**從不改寫已存的日線。**
+- `parity`：凍結窗口的 556 筆基準交易用新資料重算，要求逐筆完全相同。第一次真跑**沒過**（兩筆舊訊號排名各差 1、多一筆舊交易），原因有二，都已修：(a) 17 檔「更新前資料庫沒有」的股票被連同 1500 天歷史灌入，改成這些股票只收凍結日之後的 bar，已刪除 8057 筆越界列（凍結部分 sha256 與備份相同）；(b) `r4_common.build_selection` 只在 `gate/universe.pkl` 不存在時才寫它，`--force-build` 之後仍沿用舊宇宙，現在 build 前先刪。修完後 556/556 逐筆相同（REC 346 筆 70.81% +1.95、OLD 210 筆 69.52% +2.04，與釘住的基準一致）。
+- `baseline`（只有報告，不下結論）：NEW 只有 6 筆已走完交易（50.00%、−6.02%），少於 20 筆，判定「樣本太小」。凍結日後 58 個交易日大盤閘門關了 39 天（最長連續 36 天）、指數最深回落 −27.7%，所以交易稀少是預期；這不證明規則有效或失效。
+- 判定與候選都有鐵律並由測試釘住：工具永遠不寫 `adopted_by_owner`，最多把 `watching` 標成 `awaiting_owner`；單一 `--only` 候選手動執行不寫任何東西。
+- `archive/research/r4_common.py`：新增 `month_span()`（最後一個月 ＝ 日曆倒數第 `HOLD+1` 根所在的月份），`gaps()` 用它；凍結資料下結果仍是 2020-01～2026-08，`base` 輸出與改前逐字相同。
+- 首份報告：`docs/research_reports/2026-12.md`、`history.json`（一個月一筆，重跑同月是覆蓋）。使用說明：`docs/研究自動化.md`。
+- `tests/test_research_monthly.py`（86 筆，不需要研究資料庫與網路）；`tests/test_packaging.py` 對 `research_*.json` 豁免（開發工具設定，不打包）。全套 1509 筆通過（改前 1423）。
+- **觀察／沒做**：(1) `mobile/scan_result.json` 的線上成績只到 2026-09-23，報告已標「比研究資料舊」；(2) yfinance 對 8183 回空（退避後仍無資料），列在報告的「未取得」；(3) 新股票的日線周轉金額因除權息換算有約等於配息率的偏差，只影響排名池邊緣；(4) plateau 與 ungated 對照組不是機器判斷的。
+
+---
+
 ## 2026-12-07 （桌面 GUI 補上股災抄底艙訊號列；只顯示，策略碼沒動）
 
 ### feat: 桌面 GUI 在大盤橫幅下多一行 `meta.crash`
