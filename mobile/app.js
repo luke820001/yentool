@@ -1020,6 +1020,222 @@ function validateExecution(input, pos, heldShares) {
   };
 }
 
+/* ============================================================================
+ * 6b. Execution discipline: was it a signal name, was the price a real one
+ *
+ * docs/模擬持有驗證與優化方向_2026-10-15.md section 5: the rule tracks the
+ * research, the measurable leak is EXECUTION -- 2 of the owner's 3 first real
+ * positions were not signal names and had fills 5-18% outside that day's range.
+ * tools/ledger_audit.py found it offline; these functions put the same two
+ * checks in front of the owner when the fill is TYPED, and again in the
+ * performance page's discipline view.
+ *
+ * Nothing here is a hard block on recording a holding (universe.json exists so
+ * advice works for any stock). A failed check needs an explicit confirmation,
+ * the confirmation is stored on the execution as the optional field `checks`,
+ * and old records without it are read exactly as before.
+ *
+ * The phone may only DOWNGRADE a signal verdict, never invent one: "signal"
+ * needs a backend recommendation record whose entry window covers the fill date.
+ * ==========================================================================*/
+
+// tools/ledger_audit.py accepts a fill within 0.5% outside the day's range (the
+// price table is not on a verified broker basis, F08). Integer thousandths.
+const RANGE_SLACK_MILLI = 5;
+const RANGE_ENC = "close_offset_cents";
+// Recommendation statuses that mean "this was a buyable signal". cancelled
+// (the run was degraded) and superseded (withdrawn) were not.
+const REC_BUYABLE = new Set(["active", "converted", "closed", "expired"]);
+
+// The day's range for one stock on one date, in cents.
+//   ok          lo / hi known
+//   no_session  the date is inside the published window and the market did not
+//               trade (weekend or holiday)
+//   no_bar      the market traded but this stock has no range that day
+//   unverified  nothing to check against: no feed, an older feed without
+//               `ranges`, or a date outside the published window
+function rangeFor(stockId, date) {
+  const d = String(date || "").slice(0, 10);
+  const q = STATE.quotes;
+  const ss = q && Array.isArray(q.sessions) ? q.sessions : [];
+  if (!ss.length) return { state: "unverified", why: "no_feed" };
+  if (!q.ranges || typeof q.ranges !== "object" || q.range_enc !== RANGE_ENC) {
+    return { state: "unverified", why: "no_ranges" };
+  }
+  if (d < ss[0]) return { state: "unverified", why: "before_window" };
+  if (d > ss[ss.length - 1]) return { state: "unverified", why: "after_window" };
+  const i = ss.indexOf(d);
+  if (i < 0) return { state: "no_session" };
+  const r = q.ranges[String(stockId)];
+  const series = q.closes && q.closes[String(stockId)];
+  const c = series ? cents(series[i]) : null;
+  if (!Array.isArray(r) || r.length !== 2 * ss.length || c === null ||
+      !Number.isInteger(r[2 * i]) || !Number.isInteger(r[2 * i + 1])) {
+    return { state: "no_bar" };
+  }
+  return { state: "ok", lo: c - r[2 * i + 1], hi: c + r[2 * i] };
+}
+
+const RANGE_WHY_TEXT = {
+  no_feed: "報價檔讀不到",
+  no_ranges: "這份報價檔沒有當日區間（舊版）",
+  before_window: "成交日早於手機保留的 30 個交易日",
+  after_window: "成交日還沒有收盤資料",
+  no_bar: "這檔那天沒有行情",
+};
+
+// A fill price against that day's range. verdict: ok | out | no_session |
+// unverified. `no_bar` is unverified, not a failure: a halted stock or a
+// feed gap is not evidence the price was wrong.
+function fillRangeCheck(stockId, date, priceCents) {
+  const r = rangeFor(stockId, date);
+  if (r.state === "no_session") return { verdict: "no_session" };
+  if (r.state !== "ok") return { verdict: "unverified", why: r.why || r.state };
+  const inside = priceCents * 1000 >= r.lo * (1000 - RANGE_SLACK_MILLI) &&
+                 priceCents * 1000 <= r.hi * (1000 + RANGE_SLACK_MILLI);
+  return { verdict: inside ? "ok" : "out", lo: r.lo, hi: r.hi };
+}
+
+function rangeMessage(chk, label) {
+  if (chk.verdict === "no_session") return "這天不是交易日（週末或休市），不可能有成交";
+  if (chk.verdict === "out") {
+    return `${label}不在當日區間內：${fmtPrice(chk.lo)} ～ ${fmtPrice(chk.hi)}` +
+      `（容許 ±0.5%）。可能是價格或日期打錯；除權息調整日附近、盤後零股可能例外`;
+  }
+  if (chk.verdict === "ok") return `${label}在當日區間內（${fmtPrice(chk.lo)} ～ ${fmtPrice(chk.hi)}）`;
+  return `無法核對成交價區間：${RANGE_WHY_TEXT[chk.why] || chk.why}，照你輸入的紀錄`;
+}
+
+// --- is it a signal name? ------------------------------------------------------
+function nextSessionAfter(date) {
+  const i = CAL.indexOf(String(date || "").slice(0, 10));
+  return i >= 0 && i + 1 < CAL.length ? CAL[i + 1] : "";
+}
+
+// Every recommendation record the phone can see for one stock, normalised to
+// {id, sid, signal, until, status, source}. The recommendations.json export is
+// the full history; the scan rows add the live ones when that file is missing.
+function recRecordsFor(stockId) {
+  const sid = String(stockId);
+  const out = [];
+  for (const q of STATE.recs || []) {
+    if (!q || String(q.stock_id) !== sid) continue;
+    out.push({
+      id: String(q.recommendation_id || ""), sid, status: String(q.status || ""),
+      signal: String(q.first_qualified_session || "").slice(0, 10),
+      until: String(q.valid_until_session || "").slice(0, 10), source: "recs",
+    });
+  }
+  for (const r of (STATE.rows || []).concat(STATE.tracked || [])) {
+    if (!r || String(r.Stock_ID) !== sid || !r.Recommendation_ID) continue;
+    const id = String(r.Recommendation_ID);
+    if (out.some((x) => x.id === id)) continue;
+    out.push({
+      id, sid, status: String(r.Rec_Status || ""),
+      signal: String(r.Recommended_On || "").slice(0, 10),
+      until: String(r.Rec_Valid_Until || "").slice(0, 10), source: "scan",
+    });
+  }
+  return out;
+}
+
+// Did this stock have a buyable recommendation whose entry window covers
+// `date`?  The window is the sessions AFTER the signal day up to the record's
+// valid-until (the rule buys the first open after the evening signal; a fill on
+// the signal day itself could not have been informed by it).
+//   signal   a covering record exists
+//   none     the records cover this date and none of them does
+//   unknown  nothing to judge by (no record file, or the date predates it)
+function signalCheck(stockId, date) {
+  const d = String(date || "").slice(0, 10);
+  const recs = recRecordsFor(stockId);
+  let withdrawn = null;
+  for (const r of recs) {
+    if (!r.signal) continue;
+    const until = r.until || nextSessionAfter(r.signal);
+    if (!until || !(r.signal < d && d <= until)) continue;
+    if (REC_BUYABLE.has(r.status)) return { state: "signal", rec: r, until };
+    withdrawn = withdrawn || r;
+  }
+  const have = Array.isArray(STATE.recs) && STATE.recs.length > 0;
+  if (!have) return { state: "unknown", why: STATE.recsState === "ready" ? "recs_empty" : "no_recs" };
+  let start = "";
+  for (const q of STATE.recs) {
+    const s = String((q && q.first_qualified_session) || "").slice(0, 10);
+    if (s && (!start || s < start)) start = s;
+  }
+  if (!start || d <= start) return { state: "unknown", why: "before_recs", start };
+  return withdrawn ? { state: "none", withdrawn } : { state: "none" };
+}
+
+const SIGNAL_WHY_TEXT = {
+  no_recs: "讀不到建議紀錄（recommendations.json）",
+  recs_empty: "建議紀錄是空的",
+  before_recs: "成交日早於建議紀錄的起點",
+};
+
+function signalMessage(sig) {
+  if (sig.state === "signal") {
+    return `規則內：這檔在 ${sig.rec.signal} 有可買訊號，進場窗口到 ${sig.until}`;
+  }
+  if (sig.state === "none") {
+    return "規則外：那天這檔沒有可買訊號（建議紀錄裡沒有涵蓋這個成交日的可買建議）。" +
+      "規則只在可買訊號後的第一個開盤進場，這筆不在規則的驗證範圍內";
+  }
+  return `無法判定是否為訊號名：${SIGNAL_WHY_TEXT[sig.why] || sig.why}`;
+}
+
+// What a fill is checked against, in one place. `opening` = the first buy of a
+// cycle (an add-on to an open position inherits its classification). The
+// acknowledgements are the owner's explicit overrides.
+//   ok / errs   block the save (errs keyed by form field)
+//   checks      the optional record stored on the execution
+function executionGate(input) {
+  const sid = String(input.stock_id || "");
+  const isBuy = input.side === "BUY";
+  const errs = {};
+  const range = fillRangeCheck(sid, input.session_date, input.price_cents);
+  const label = isBuy ? "買進價" : "賣出價";
+  const rangeFail = range.verdict === "out" || range.verdict === "no_session";
+  if (rangeFail && !input.ack_range) {
+    errs[range.verdict === "no_session" ? "session_date" : "price"] = rangeMessage(range, label);
+    errs.ack_range = "確定要照這個紀錄儲存，請勾選下方的確認";
+  }
+  let signal = null;
+  if (isBuy && input.opening) {
+    signal = signalCheck(sid, input.session_date);
+    if (signal.state === "none" && !input.ack_rule) {
+      errs.ack_rule = "這是規則外的買進，要儲存請勾選下方的確認";
+    }
+  }
+  const checks = {
+    v: 1,
+    range: rangeFail ? "override" : (range.verdict === "ok" ? "ok" : "unverified"),
+  };
+  if (signal) checks.signal = signal.state === "signal" ? "on" : (signal.state === "none" ? "off" : "unknown");
+  return { ok: Object.keys(errs).length === 0, errs, range, signal, checks, rangeFail };
+}
+
+let RECS_WAIT = null;
+// The form needs the recommendation history before it can judge a buy; the
+// performance page's lazy fetch is the same file.
+function ensureRecsLoaded() {
+  if (STATE.recsState === "ready") return Promise.resolve();
+  if (!RECS_WAIT) {
+    RECS_WAIT = loadRecs().catch(() => {}).then(() => { RECS_WAIT = null; });
+  }
+  return RECS_WAIT;
+}
+
+// The owner's classification of a position, derived: the first current BUY's
+// date against the recommendation history. Never read from position.origin or
+// recommendation_id -- opening the buy form from a card does not make a buy a
+// signal buy.
+function firstBuyOf(posId) {
+  const list = currentExecutions((STATE.execsByPos || {})[posId] || []);
+  return list.find((e) => e.side === "BUY") || null;
+}
+
 async function addExecution(positionId, value, opts) {
   const o = opts || {};
   const pos = await dbGet("positions", positionId);
@@ -1044,6 +1260,10 @@ async function addExecution(positionId, value, opts) {
     idempotency_key: o.idempotency_key || newId("idem"),
     recorded_at: nowStamp(),
   };
+  // Optional, written only by the form since 2026-12-07 (section 6b): what the
+  // fill was checked against when it was typed. Old records simply lack it and
+  // every reader falls back to deriving the verdict now.
+  if (value.checks) row.checks = value.checks;
   // Refuse before the transaction opens, not after: a fold that cannot be
   // replayed must never reach the store. This guard holds for EVERY caller,
   // not only the form.
@@ -5212,6 +5432,14 @@ async function openExecutionForm(cfg) {
     ${field("session_date", "成交日期", defDate, { type: "date",
       hint: dateNote || "沒有成交日就無法放上損益時間軸" })}
     ${field("price", isBuy ? "實際成交價" : "實際賣出價", defPrice, { inputmode: "decimal", hint: "必填。輸入非數字或 0 會被拒絕，不會用參考價代替" })}
+    <div class="notice info" id="fillCheck" hidden></div>
+    <label class="chk" id="ackRangeRow" hidden><input type="checkbox" name="ack_range" />
+      <span>我確定這個價格／日期是真的（例如盤後零股、已對過券商成交回報），照這個紀錄儲存</span></label>
+    <span class="f-e" data-err="ack_range"></span>
+    ${isBuy ? `<div class="notice warn" id="ruleCheck" hidden></div>
+    <label class="chk" id="ackRuleRow" hidden><input type="checkbox" name="ack_rule" />
+      <span>我知道這是規則外的買進，仍要記錄（績效頁會把它歸在「規則外」）</span></label>
+    <span class="f-e" data-err="ack_rule"></span>` : ""}
     ${field("shares", "股數", defShares, { inputmode: "numeric",
       hint: isBuy ? buyQtyHint(row)
         : editing ? `這筆成交當下可賣 ${held.toLocaleString("en-US")} 股（已扣除原紀錄）`
@@ -5268,13 +5496,73 @@ async function openExecutionForm(cfg) {
       };
       modal.querySelectorAll("input").forEach((i) => i.addEventListener("input", recalc));
       recalc();
+      // The two discipline checks (section 6b), live as the date and price are
+      // typed. The recommendation history is fetched in the background; the
+      // verdict is redrawn when it arrives and re-read at save time.
+      FORM_CTX = { isBuy, held, pos, row };
+      modal.querySelectorAll("input").forEach((i) => {
+        i.addEventListener("input", refreshFillCheck);
+        i.addEventListener("change", refreshFillCheck);
+      });
+      refreshFillCheck();
+      if (isBuy) ensureRecsLoaded().then(refreshFillCheck);
     },
   });
 }
 
+// What the open execution form is about, for refreshFillCheck (one form is open
+// at a time).
+let FORM_CTX = null;
+
+function formStockId(v) {
+  const c = FORM_CTX || {};
+  if (c.pos) return String(c.pos.stock_id);
+  if (c.row) return String(c.row.Stock_ID);
+  return normStockId(v.stock_id) || "";
+}
+
+// Draw the range line and the signal line for what is typed so far. Only the
+// two acknowledgement rows are interactive; both stay hidden unless needed.
+function refreshFillCheck() {
+  const modal = $("#modal");
+  if (!modal || !FORM_CTX) return;
+  const q = (sel) => modal.querySelector(sel);
+  const rangeBox = q("#fillCheck");
+  if (!rangeBox) return;
+  const v = readForm(modal);
+  const sid = formStockId(v);
+  const date = String(v.session_date || "").slice(0, 10);
+  const price = cents(v.price);
+  const hide = (el) => { if (el) el.hidden = true; };
+  if (!sid || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !price || price <= 0) {
+    hide(rangeBox); hide(q("#ackRangeRow")); hide(q("#ruleCheck")); hide(q("#ackRuleRow"));
+    return;
+  }
+  const gate = executionGate({
+    side: FORM_CTX.isBuy ? "BUY" : "SELL", stock_id: sid, session_date: date, price_cents: price,
+    opening: FORM_CTX.isBuy && FORM_CTX.held === 0, ack_range: false, ack_rule: false,
+  });
+  const label = FORM_CTX.isBuy ? "買進價" : "賣出價";
+  rangeBox.hidden = false;
+  rangeBox.className = "notice " + (gate.range.verdict === "ok" ? "ok" : gate.rangeFail ? "err" : "info");
+  rangeBox.textContent = rangeMessage(gate.range, label);
+  const ackR = q("#ackRangeRow");
+  if (ackR) ackR.hidden = !gate.rangeFail;
+  const ruleBox = q("#ruleCheck");
+  if (ruleBox) {
+    if (!gate.signal) { hide(ruleBox); hide(q("#ackRuleRow")); return; }
+    ruleBox.hidden = false;
+    ruleBox.className = "notice " + (gate.signal.state === "signal" ? "ok"
+      : gate.signal.state === "none" ? "warn" : "info");
+    ruleBox.textContent = signalMessage(gate.signal);
+    const ackU = q("#ackRuleRow");
+    if (ackU) ackU.hidden = gate.signal.state !== "none";
+  }
+}
+
 function readForm(modal) {
   const out = {};
-  modal.querySelectorAll("input").forEach((i) => { out[i.name] = i.value; });
+  modal.querySelectorAll("input").forEach((i) => { out[i.name] = i.type === "checkbox" ? i.checked : i.value; });
   return out;
 }
 
@@ -5344,6 +5632,24 @@ async function saveExecution(data) {
     const bad = firstOversell(p2.list);
     if (bad) { showErrors(modal, { shares: oversellMessage(bad, "更正後") }); return; }
   }
+
+  // The two discipline checks (section 6b). A BUY that opens a cycle is judged
+  // against the recommendation history, so wait for it; the history is a file
+  // fetch, and a miss just makes the verdict "unknown", never a block.
+  const gateSid = pos ? String(pos.stock_id) : row ? String(row.Stock_ID) : normStockId(v.stock_id);
+  const opening = data.side === "BUY" && held === 0;
+  if (opening) await ensureRecsLoaded();
+  const gate = executionGate({
+    side: data.side, stock_id: gateSid, session_date: check.value.session_date,
+    price_cents: check.value.price_cents, opening,
+    ack_range: !!v.ack_range, ack_rule: !!v.ack_rule,
+  });
+  if (!gate.ok) {
+    showErrors(modal, gate.errs);
+    refreshFillCheck();
+    return;
+  }
+  check.value.checks = gate.checks;
   showErrors(modal, {});
 
   if (!pos) {
@@ -5961,4 +6267,7 @@ window.YT = {
   TR_BASIS_TEXT, TR_STATUS_TEXT, TR_ISSUE_TEXT, TR_RECORDS_KEPT,
   // 2026-12-06 crash-entry sleeve readout (tests/mobile_probe.js section Q)
   crashCardHtml, crashLineText,
+  // 2026-12-07 execution discipline (tests/mobile_probe.js section R)
+  rangeFor, fillRangeCheck, rangeMessage, recRecordsFor, signalCheck, signalMessage,
+  executionGate, ensureRecsLoaded, firstBuyOf, validateExecution, addExecution,
 };

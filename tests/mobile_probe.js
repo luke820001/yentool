@@ -1658,6 +1658,165 @@ async function main() {
     }
   }
 
+  // --- R. execution discipline: day range, signal name (2026-12-07) -----------
+  // docs/模擬持有驗證與優化方向_2026-10-15.md section 6 item 2. Two checks run
+  // when a fill is typed: the price against that day's range (quotes.ranges,
+  // integer cents from the same close) and, for the first buy of a cycle,
+  // whether a backend recommendation record covers the fill date. Neither is a
+  // hard block: a failed check needs an explicit acknowledgement that is stored.
+  {
+    const SESS = ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09"];
+    const quotesWith = (withRanges) => {
+      const q = {
+        as_of: "2026-11-09", sessions: SESS,
+        closes: { "6426": [100, 102, 101, 103, 105, 104], "2330": [900, 905, 910, 915, 920, 925] },
+        names: {}, price_basis: "unverified", scope: "universe", count: 2,
+      };
+      if (withRanges) {
+        q.range_enc = "close_offset_cents";
+        // 6426 on 11-03: close 102.00, high 105.00 (+300), low 100.00 (-200)
+        q.ranges = {
+          "6426": [100, 100, 300, 200, 100, 150, 200, 300, 100, 500, 150, 250],
+          "2330": [500, 500, null, null, 500, 500, 500, 500, 500, 500, 500, 500],
+        };
+      }
+      return q;
+    };
+    const env = await boot(LIVE);
+    const Y = env.YT;
+    const S = Y.STATE;
+    S.quotes = quotesWith(true);
+    const px = (d) => Math.round(d * 100);
+
+    // R1 the range: in, edges, slack, out
+    let r = Y.rangeFor("6426", "2026-11-03");
+    ok("R1 range is close +/- offsets in cents", r.state === "ok" && r.lo === 10000 && r.hi === 10500, JSON.stringify(r));
+    const v = (d, p) => Y.fillRangeCheck("6426", d, px(p)).verdict;
+    ok("R1 inside the range", v("2026-11-03", 101) === "ok");
+    ok("R1 exactly the low and the high", v("2026-11-03", 100) === "ok" && v("2026-11-03", 105) === "ok");
+    ok("R1 0.5% outside is still accepted (the audit's slack)", v("2026-11-03", 105.52) === "ok" && v("2026-11-03", 99.5) === "ok");
+    ok("R1 one cent past the slack is out", v("2026-11-03", 105.53) === "out" && v("2026-11-03", 99.49) === "out");
+    ok("R1 far outside is out and carries the day's range",
+       (() => { const c = Y.fillRangeCheck("6426", "2026-11-03", px(120)); return c.verdict === "out" && c.lo === 10000 && c.hi === 10500; })());
+    ok("R1 the message shows the day's range",
+       Y.rangeMessage(Y.fillRangeCheck("6426", "2026-11-03", px(120)), "買進價").includes("100.00 ～ 105.00"));
+
+    // R2 no bar, no session, no data
+    ok("R2 a weekend inside the window is not a trading day",
+       Y.fillRangeCheck("6426", "2026-11-07").verdict === "no_session" && Y.rangeFor("6426", "2026-11-08").state === "no_session");
+    ok("R2 a stock with no bar that session is unverified, not wrong",
+       (() => { const c = Y.fillRangeCheck("2330", "2026-11-03", px(905)); return c.verdict === "unverified" && c.why === "no_bar"; })());
+    ok("R2 older than the window is unverified",
+       (() => { const c = Y.fillRangeCheck("6426", "2026-10-01", px(100)); return c.verdict === "unverified" && c.why === "before_window"; })());
+    ok("R2 after the newest session is unverified",
+       (() => { const c = Y.fillRangeCheck("6426", "2026-11-10", px(100)); return c.verdict === "unverified" && c.why === "after_window"; })());
+    ok("R2 an unknown stock is unverified", Y.fillRangeCheck("9999", "2026-11-03", px(10)).verdict === "unverified");
+    S.quotes = quotesWith(false);
+    ok("R2 an old quotes.json without ranges checks nothing and blocks nothing",
+       (() => { const c = Y.fillRangeCheck("6426", "2026-11-03", px(999)); return c.verdict === "unverified" && c.why === "no_ranges"; })());
+    S.quotes = null;
+    ok("R2 no quotes at all is unverified",
+       (() => { const c = Y.fillRangeCheck("6426", "2026-11-03", px(999)); return c.verdict === "unverified" && c.why === "no_feed"; })());
+    S.quotes = quotesWith(true);
+    S.quotes.ranges["6426"] = [1, 2];
+    ok("R2 a malformed series is ignored, not trusted", Y.rangeFor("6426", "2026-11-03").state === "no_bar");
+    S.quotes = quotesWith(true);
+
+    // R3 the gate on range alone (a SELL has no signal question)
+    const sell = (d, p, ack) => Y.executionGate({ side: "SELL", stock_id: "6426", session_date: d, price_cents: px(p), opening: false, ack_range: !!ack });
+    let g = sell("2026-11-03", 101);
+    ok("R3 in-range sell passes and records range ok", g.ok && g.checks.range === "ok" && g.checks.signal === undefined, JSON.stringify(g));
+    g = sell("2026-11-03", 120);
+    ok("R3 out-of-range sell is refused with the range on the price field",
+       !g.ok && g.errs.price.includes("100.00 ～ 105.00") && g.errs.ack_range, JSON.stringify(g.errs));
+    g = sell("2026-11-03", 120, true);
+    ok("R3 the override saves and is flagged", g.ok && g.checks.range === "override", JSON.stringify(g));
+    g = sell("2026-11-07", 101);
+    ok("R3 a non-trading day is refused on the date field", !g.ok && g.errs.session_date.includes("不是交易日"), JSON.stringify(g.errs));
+    g = sell("2026-11-07", 101, true);
+    ok("R3 a non-trading day can be overridden too", g.ok && g.checks.range === "override");
+    g = sell("2026-10-01", 999);
+    ok("R3 unverified range saves and says so", g.ok && g.checks.range === "unverified", JSON.stringify(g));
+
+    // R4 signal check
+    const REC = (over) => Object.assign({
+      recommendation_id: "rec-6426-mode_prelaunch-1", stock_id: "6426", status: "closed",
+      first_qualified_session: "2026-11-02", valid_until_session: "2026-11-03",
+    }, over || {});
+    S.recs = [REC(), REC({ recommendation_id: "rec-2330-x", stock_id: "2330", first_qualified_session: "2026-11-02", valid_until_session: "2026-11-03", status: "cancelled" })];
+    S.recsState = "ready";
+    S.rows = []; S.tracked = [];
+    const sig = (sid, d) => Y.signalCheck(sid, d);
+    ok("R4 the entry session after the signal is a signal buy", sig("6426", "2026-11-03").state === "signal");
+    ok("R4 the signal day itself is not (the signal comes after the close)", sig("6426", "2026-11-02").state === "unknown");
+    ok("R4 a day after the window is off-rule", sig("6426", "2026-11-04").state === "none");
+    ok("R4 a stock with no record is off-rule", sig("3008", "2026-11-03").state === "none");
+    ok("R4 a cancelled (degraded-run) record is not a buyable signal",
+       (() => { const c = sig("2330", "2026-11-03"); return c.state === "none" && c.withdrawn && c.withdrawn.status === "cancelled"; })());
+    for (const st of ["active", "converted", "expired"]) {
+      S.recs = [REC({ status: st })];
+      ok("R4 status " + st + " counts as a signal", sig("6426", "2026-11-03").state === "signal");
+    }
+    S.recs = [REC({ status: "superseded" })];
+    ok("R4 a superseded record does not", sig("6426", "2026-11-03").state === "none");
+    S.recs = [REC({ valid_until_session: null })];
+    ok("R4 no valid-until and no calendar knowledge: no signal is invented", sig("6426", "2026-11-03").state === "none");
+    S.recs = [REC()];
+    ok("R4 a fill older than the record file is unknown, never off-rule",
+       (() => { const c = sig("6426", "2026-09-01"); return c.state === "unknown" && c.why === "before_recs"; })());
+    S.recs = null; S.recsState = "missing";
+    ok("R4 no record file and no live row: unknown",
+       (() => { const c = sig("6426", "2026-11-03"); return c.state === "unknown" && c.why === "no_recs"; })());
+    S.rows = [{ Stock_ID: "6426", Recommendation_ID: "rec-live", Rec_Status: "active", Recommended_On: "2026-11-02", Rec_Valid_Until: "2026-11-03" }];
+    ok("R4 a live scan row carrying the record is evidence when the file is missing", sig("6426", "2026-11-03").state === "signal");
+    S.rows = [{ Stock_ID: "6426", Buy_Ready: true }];
+    ok("R4 Buy_Ready alone, with no record, is not evidence (the phone never invents a signal)", sig("6426", "2026-11-03").state === "unknown");
+    S.rows = []; S.recs = [REC()]; S.recsState = "ready";
+
+    // R5 the gate on the signal question
+    const buy = (o) => Y.executionGate(Object.assign({ side: "BUY", stock_id: "6426", session_date: "2026-11-03", price_cents: px(101), opening: true }, o || {}));
+    g = buy();
+    ok("R5 signal buy: passes, classified on-rule, nothing asked", g.ok && g.checks.signal === "on" && g.checks.range === "ok" && !g.errs.ack_rule, JSON.stringify(g));
+    g = buy({ session_date: "2026-11-04", price_cents: px(101) });
+    ok("R5 off-rule buy: refused until confirmed", !g.ok && !!g.errs.ack_rule && g.signal.state === "none", JSON.stringify(g.errs));
+    g = buy({ session_date: "2026-11-04", price_cents: px(101), ack_rule: true });
+    ok("R5 off-rule buy, confirmed: saves, classified off-rule", g.ok && g.checks.signal === "off", JSON.stringify(g));
+    g = buy({ session_date: "2026-11-04", price_cents: px(101), opening: false });
+    ok("R5 an add-on buy to an open position is not re-judged", g.ok && g.checks.signal === undefined && g.signal === null);
+    g = buy({ stock_id: "3008", session_date: "2026-11-04", price_cents: px(101) });
+    ok("R5 a stock the scanner never listed is off-rule, and unverified range does not block it", !g.ok && !!g.errs.ack_rule && !g.errs.price);
+    g = buy({ session_date: "2026-09-01", price_cents: px(101) });
+    ok("R5 unknown signal never blocks, and is recorded as unknown", g.ok && g.checks.signal === "unknown");
+    g = buy({ session_date: "2026-11-04", price_cents: px(130), ack_rule: true });
+    ok("R5 both failures need both confirmations",
+       !g.ok && !!g.errs.price && !g.errs.ack_rule === true && g.checks.signal === "off", JSON.stringify(g.errs));
+    g = buy({ session_date: "2026-11-04", price_cents: px(130) });
+    ok("R5 and each one is reported on its own field", !g.ok && !!g.errs.price && !!g.errs.ack_rule && !!g.errs.ack_range);
+    g = buy({ session_date: "2026-11-04", price_cents: px(130), ack_rule: true, ack_range: true });
+    ok("R5 confirmed both: saves, flagged both", g.ok && g.checks.range === "override" && g.checks.signal === "off");
+
+    // R6 origin is not a signal
+    ok("R6 position.origin / recommendation_id never makes a signal",
+       (() => { S.positions = [{ position_id: "pr6", stock_id: "3008", origin: "recommended", recommendation_id: "rec-fake", status: "open" }];
+                return Y.signalCheck("3008", "2026-11-04").state === "none"; })());
+
+    // R7 the recommendation history loads on demand, and a miss is not an error
+    {
+      const e2 = await boot(LIVE, { recs: { recommendations: [REC()] } });
+      await e2.YT.ensureRecsLoaded();
+      ok("R7 the form loads recommendations.json on demand", e2.YT.STATE.recsState === "ready" && e2.YT.STATE.recs.length === 1);
+      ok("R7 ...and then finds the signal", e2.YT.signalCheck("6426", "2026-11-03").state === "signal");
+      const e3 = await boot(LIVE);
+      await e3.YT.ensureRecsLoaded();
+      ok("R7 a deploy without the file: unknown, no throw", e3.YT.STATE.recsState === "missing" && e3.YT.signalCheck("6426", "2026-11-03").state === "unknown");
+    }
+
+    // R8 old records
+    ok("R8 an old execution without `checks` is untouched by validateExecution",
+       (() => { const c = Y.validateExecution({ side: "BUY", session_date: "2026-11-03", price: "101", shares: "1000" }, null, 0);
+                return c.ok && c.value.checks === undefined; })());
+  }
+
   const out = { pass, fail: failures.length, failures, grid_cases: gridCases, plan_cases: planCases,
                 trade_cases: tradeCases, recon_cases: reconCases,
                 crash_cases: crashCases };
