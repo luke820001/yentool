@@ -12,8 +12,9 @@
 - `baseline`（只有報告，不下結論）：NEW 只有 6 筆已走完交易（50.00%、−6.02%），少於 20 筆，判定「樣本太小」。凍結日後 58 個交易日大盤閘門關了 39 天（最長連續 36 天）、指數最深回落 −27.7%，所以交易稀少是預期；這不證明規則有效或失效。
 - 判定與候選都有鐵律並由測試釘住：工具永遠不寫 `adopted_by_owner`，最多把 `watching` 標成 `awaiting_owner`；單一 `--only` 候選手動執行不寫任何東西。
 - `archive/research/r4_common.py`：新增 `month_span()`（最後一個月 ＝ 日曆倒數第 `HOLD+1` 根所在的月份），`gaps()` 用它；凍結資料下結果仍是 2020-01～2026-08，`base` 輸出與改前逐字相同。
+- 線上實際成績預設下載雲端掃描發布的檔案（`config/research_monthly.json` 的 `live_record_url`，stdlib urllib、逾時 20 秒、副本放在本次快取目錄），報告來源標示為該網址；下載或解析失敗改用本機 `mobile/scan_result.json` 並在報告註明，`--live-record PATH` 覆蓋、`--offline` 不下載（`--no-refresh` 不影響）。報告與 history.json 永遠不寫本機絕對路徑（repo 內用相對路徑，其餘只留檔名），有測試釘住。首份報告用雲端紀錄：13 筆、53.80%、−2.74%（到 2026-12-07）。
 - 首份報告：`docs/research_reports/2026-12.md`、`history.json`（一個月一筆，重跑同月是覆蓋）。使用說明：`docs/研究自動化.md`。
-- `tests/test_research_monthly.py`（86 筆，不需要研究資料庫與網路）；`tests/test_packaging.py` 對 `research_*.json` 豁免（開發工具設定，不打包）。全套 1509 筆通過（改前 1423）。
+- `tests/test_research_monthly.py`（97 筆，不需要研究資料庫與網路）；`tests/test_packaging.py` 對 `research_*.json` 豁免（開發工具設定，不打包）。全套 1520 筆通過（改前 1423）。
 - **觀察／沒做**：(1) `mobile/scan_result.json` 的線上成績只到 2026-09-23，報告已標「比研究資料舊」；(2) yfinance 對 8183 回空（退避後仍無資料），列在報告的「未取得」；(3) 新股票的日線周轉金額因除權息換算有約等於配息率的偏差，只影響排名池邊緣；(4) plateau 與 ungated 對照組不是機器判斷的。
 
 ---
