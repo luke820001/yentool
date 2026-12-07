@@ -298,6 +298,227 @@ def _truthy(val) -> bool:
     return False if f is None else f != 0
 
 
+# ── 股災抄底艙訊號（meta.crash 的桌面顯示；純函式、不碰 Tk）──────────────────
+# DISPLAY ONLY: a separate, capital-separated strategy (docs/STRATEGY.md 4).
+# Nothing here feeds Buy_Ready, enter_ok, the regime advice, a badge or a gate.
+# The sentences come from the dict (config/crash_text.json via
+# scanner.crash_signal); only glue words live here. Mirrors mobile/app.js
+# crashLineText / crashCardHtml / crashRefTableHtml.
+_CRASH_FALLBACK_HEADLINE = "股災訊號：資料不可用，不判斷、不亮燈"
+_CRASH_TRIGGER_DEFAULT = {"r1": "單日 ≤ −5%", "r5": "5 日 ≤ −7%",
+                          "r20": "20 日 ≤ −10%"}
+_CRASH_READ_LABEL = {"r1": "單日", "r5": "5日", "r20": "20日"}
+_CRASH_TIMING = {"next_day": "觸發隔天就進", "wait_2_days": "等 2 天再進",
+                 "first_up_day": "等大盤第一根上漲日"}
+_CRASH_TONES = ("dim", "warn", "alert")
+
+
+def _cdict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def _clist(x) -> list:
+    return x if isinstance(x, list) else []
+
+
+def _cstr(x, default="") -> str:
+    return x.strip() if isinstance(x, str) and x.strip() else default
+
+
+def _cn(val, nd=2, signed=False, suffix="") -> str:
+    """Number for the crash line; '-' when missing / NaN / not a number."""
+    f = _num(val)
+    if f is None or math.isinf(f):
+        return "-"
+    spec = ("{:+,.%df}" if signed else "{:,.%df}") % nd
+    return spec.format(f) + suffix
+
+
+def _cmd(date) -> str:
+    """'2026-11-20' -> '11-20' (the year is in the headline / popup)."""
+    s = _cstr(date)
+    return s[5:10] if len(s) >= 10 and s[4] == "-" else (s or "?")
+
+
+def _crash_headline(c) -> str:
+    return _cstr(_cdict(_cdict(c).get("text")).get("headline"),
+                 _CRASH_FALLBACK_HEADLINE)
+
+
+def _crash_trigger_label(c, k) -> str:
+    t = _cdict(_cdict(_cdict(c).get("text")).get("triggers"))
+    return _cstr(t.get(k), _CRASH_TRIGGER_DEFAULT.get(k, str(k)))
+
+
+def _crash_episode(c) -> dict:
+    """The episode to describe: the live one, else the last finished one."""
+    c = _cdict(c)
+    return _cdict(c.get("episode")) or _cdict(c.get("last_episode"))
+
+
+def _crash_readouts(c) -> str:
+    r = _cdict(_cdict(c).get("readouts"))
+    if all(_num(r.get(k)) is None for k in _CRASH_READ_LABEL):
+        return ""
+    return "、".join("{} {}".format(lab, _cn(r.get(k), 2, True, "%"))
+                    for k, lab in _CRASH_READ_LABEL.items())
+
+
+def _crash_trigger_parts(c, ep) -> list:
+    """['單日 ≤ −5% 最深 -6.23%（11-20）', ...] for the episode's triggers."""
+    out = []
+    for t in _clist(_cdict(ep).get("triggers")):
+        t = _cdict(t)
+        out.append("{} 最深 {}（{}）".format(
+            _crash_trigger_label(c, t.get("kind")),
+            _cn(t.get("worst_pct"), 2, True, "%"), _cmd(t.get("worst_date"))))
+    return out
+
+
+def _crash_line(c):
+    """(text, tone) for the one-line banner under the regime banner.
+
+    tone: "dim" (idle / done), "warn" (unknown / active, orange),
+    "alert" (triggered, orange + bold). Never raises: anything unreadable is
+    the unknown wording, in orange.
+    """
+    try:
+        c = _cdict(c)
+        head = _crash_headline(c)
+        state = c.get("state")
+        not_buy = _cstr(_cdict(c.get("text")).get("not_a_buy"))
+        ep = _crash_episode(c)
+        parts = [head]
+        if state == "idle":
+            reads = _crash_readouts(c)
+            if reads:
+                parts.append(reads)
+            return "｜".join(parts), "dim"
+        if state == "triggered":
+            parts += _crash_trigger_parts(c, ep)[:3]
+            if not_buy:
+                parts.append(not_buy)
+            return "｜".join(parts), "alert"
+        if state == "active":
+            parts.append("進場參考收盤 {}".format(_cn(ep.get("entry_close"), 1)))
+            parts.append("自進場 {}".format(_cn(ep.get("since_entry_pct"), 2, True, "%")))
+            parts.append("最低收盤 {}（{}）".format(
+                _cn(ep.get("low_close"), 1), _cmd(ep.get("low_date"))))
+            if not_buy:
+                parts.append(not_buy)
+            return "｜".join(parts), "warn"
+        if state == "done":
+            if ep.get("end_reason") == "no_up_day":
+                parts.append("觀察期內沒有上漲日，沒有進場參考日")
+            else:
+                parts.append("期間大盤 {}".format(_cn(ep.get("since_entry_pct"), 2, True, "%")))
+            return "｜".join(parts), "dim"
+        # unknown (or a state we do not know): visible, never blank
+        as_of = _cstr(c.get("as_of_date"))
+        if as_of and c.get("is_current") is False:
+            parts.append("大盤資料 {}，非最新".format(as_of))
+        return "｜".join(parts), "warn"
+    except Exception:
+        return _CRASH_FALLBACK_HEADLINE, "warn"
+
+
+def _crash_hold_cell(x) -> str:
+    x = _cdict(x)
+    if not x:
+        return "—"
+    return "{}% / {}%".format(_cn(x.get("win"), 0), _cn(x.get("mean"), 1, True))
+
+
+def _crash_detail_text(c) -> str:
+    """Body of the click-through popup. Never raises."""
+    try:
+        c = _cdict(c)
+        t = _cdict(c.get("text"))
+        title = _cstr(t.get("title"), "股災抄底艙（另一套策略，資金分開）")
+        not_buy = _cstr(t.get("not_a_buy"))
+        lines = [title, _crash_headline(c), ""]
+        as_of = _cstr(c.get("as_of_date"))
+        if as_of:
+            lines.append("大盤資料日 {}{}".format(
+                as_of, "" if c.get("is_current") is not False else "（非最新，不判斷）"))
+        r = _cdict(c.get("readouts"))
+        th = _cdict(c.get("thresholds"))
+        lines.append("最新大盤：" + "｜".join(
+            "{} {}（門檻 {}）".format(lab, _cn(r.get(k), 2, True, "%"),
+                                      _cn(th.get(k), 0, True, "%"))
+            for k, lab in _CRASH_READ_LABEL.items()))
+        lit = _cdict(c.get("lit"))
+        on = [_crash_trigger_label(c, k) for k in _CRASH_READ_LABEL if lit.get(k)]
+        lines.append("今天亮燈：" + ("、".join(on) if on else "無"))
+
+        live = _cdict(c.get("episode"))
+        ep = live or _cdict(c.get("last_episode"))
+        lines.append("")
+        if ep:
+            lines.append(("最近一次股災（已結束）" if live and c.get("state") == "done"
+                          else "本次股災" if live else "上一次股災（已結束）")
+                         + "：起點 " + _cstr(ep.get("start_date"), "?"))
+            for x in _clist(ep.get("triggers")):
+                x = _cdict(x)
+                s = "  {}：{} 首次（{}）".format(
+                    _crash_trigger_label(c, x.get("kind")),
+                    _cstr(x.get("first_date"), "?"), _cn(x.get("first_pct"), 2, True, "%"))
+                days = _num(x.get("days"))
+                if days is not None and days > 1:
+                    s += "，至 {} 共 {:.0f} 天，最深 {}（{}）".format(
+                        _cstr(x.get("last_date"), "?"), days,
+                        _cn(x.get("worst_pct"), 2, True, "%"), _cstr(x.get("worst_date"), "?"))
+                lines.append(s)
+            hold = _cn(ep.get("hold_sessions"), 0)
+            if ep.get("entry_date"):
+                lines.append("  進場參考日 {}（大盤收盤 {}；籃子是隔天開盤買）".format(
+                    ep.get("entry_date"), _cn(ep.get("entry_close"), 1)))
+                lines.append("  第 {} / {} 個交易日｜大盤自進場參考日 {}".format(
+                    _cn(ep.get("session"), 0), hold, _cn(ep.get("since_entry_pct"), 2, True, "%")))
+                lines.append("  期間最低收盤 {}（{}）".format(
+                    _cn(ep.get("low_close"), 1), _cstr(ep.get("low_date"), "?")))
+                if ep.get("hold_end_date"):
+                    lines.append("  持有期結束日 {}".format(ep.get("hold_end_date")))
+            elif ep.get("end_reason") == "no_up_day":
+                lines.append("  觀察期內沒有出現上漲日，沒有進場參考日。")
+            else:
+                lines.append("  等大盤第一根上漲日（收盤 > 昨收）才是進場參考日，不是今天。")
+        else:
+            lines.append("沒有進行中的股災，也沒有最近結束的紀錄。")
+
+        ref = _cdict(c.get("reference"))
+        rows = [_cdict(x) for x in _clist(ref.get("rows"))]
+        if rows:
+            lines += ["", "歷史回測（龍頭籃子 {}，進場在開盤、不設停損）：".format(
+                " ".join(str(x) for x in _clist(ref.get("basket")))),
+                "觸發｜6 年次數｜抱 20 天（勝率 / 平均）｜抱 40 天｜抱 60 天"]
+            for x in rows:
+                lines.append("{}｜{} 次｜{}｜{}｜{}".format(
+                    _crash_trigger_label(c, x.get("trigger")), _cn(x.get("episodes"), 0),
+                    _crash_hold_cell(x.get("hold20")), _crash_hold_cell(x.get("hold40")),
+                    _crash_hold_cell(x.get("hold60"))))
+            lines.append("「—」= 該格沒有公布。來源 " + _cstr(ref.get("source"), "docs/STRATEGY.md §4"))
+            tm = [_cdict(x) for x in _clist(ref.get("timing_hold20"))]
+            if tm:
+                lines.append("進場時機（淺觸發事件、抱 20 天）：" + "；".join(
+                    "{} {}% / {}%".format(_CRASH_TIMING.get(x.get("entry"), str(x.get("entry"))),
+                                           _cn(x.get("win"), 1), _cn(x.get("mean"), 2, True))
+                    for x in tm))
+        s = _cdict(ref.get("stop15"))
+        if s:
+            lines.append("加 −15% 停損（抱 40 天）：勝率 {}% → {}%、平均 {}% → {}%，所以這艙不設停損。".format(
+                _cn(s.get("win_from"), 0), _cn(s.get("win_to"), 0),
+                _cn(s.get("mean_from"), 1, True), _cn(s.get("mean_to"), 1, True)))
+
+        lines += ["", "限制："]
+        lines += ["・" + _cstr(x) for x in _clist(t.get("limits")) if _cstr(x)]
+        if not_buy:
+            lines += ["", not_buy]
+        return "\n".join(lines)
+    except Exception:
+        return _CRASH_FALLBACK_HEADLINE
+
+
 # ── 交易日曆（持倉天數即時重算用）────────────────────────────────────────────
 # Hold_Day / Hold_Status ship FROZEN at scan time. A row scanned last night as
 # "pending" is already a position the moment its entry bar opens, so rendering
