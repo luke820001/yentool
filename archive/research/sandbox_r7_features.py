@@ -40,19 +40,19 @@ FEAT_PKL = os.path.join(OUT, "features.pkl")
 # keyword classes on the announcement SUBJECT (section Q.0); a subject may
 # belong to several classes. Chinese keywords as unicode escapes (ASCII file).
 KEYWORDS = {
-    "buyback": ("買回本公司", "庫藏股"),
-    "raise": ("現金增資", "私募", "轉換公司債",
-              "附認股權", "海外存託憑證", "募集"),
-    "results": ("自結", "損益", "盈餘", "財測",
-                "財務預測", "財務報告", "財務報表",
-                "稅前"),
-    "dividend": ("股利", "除權", "除息", "配息", "配股",
-                 "盈餘分配"),
-    "clarify": ("澄清", "媒體報導", "媒體報載", "報導"),
-    "asset": ("取得", "處分", "併購", "合併", "收購",
-              "出售", "購買", "讓與", "受讓"),
-    "conf": ("法人說明會", "法說會",
-             "投資人說明會"),
+    "buyback": ("\u8cb7\u56de\u672c\u516c\u53f8", "\u5eab\u85cf\u80a1"),
+    "raise": ("\u73fe\u91d1\u589e\u8cc7", "\u79c1\u52df", "\u8f49\u63db\u516c\u53f8\u50b5",
+              "\u9644\u8a8d\u80a1\u6b0a", "\u6d77\u5916\u5b58\u8a17\u6191\u8b49", "\u52df\u96c6"),
+    "results": ("\u81ea\u7d50", "\u640d\u76ca", "\u76c8\u9918", "\u8ca1\u6e2c",
+                "\u8ca1\u52d9\u9810\u6e2c", "\u8ca1\u52d9\u5831\u544a", "\u8ca1\u52d9\u5831\u8868",
+                "\u7a05\u524d"),
+    "dividend": ("\u80a1\u5229", "\u9664\u6b0a", "\u9664\u606f", "\u914d\u606f", "\u914d\u80a1",
+                 "\u76c8\u9918\u5206\u914d"),
+    "clarify": ("\u6f84\u6e05", "\u5a92\u9ad4\u5831\u5c0e", "\u5a92\u9ad4\u5831\u8f09", "\u5831\u5c0e"),
+    "asset": ("\u53d6\u5f97", "\u8655\u5206", "\u4f75\u8cfc", "\u5408\u4f75", "\u6536\u8cfc",
+              "\u51fa\u552e", "\u8cfc\u8cb7", "\u8b93\u8207", "\u53d7\u8b93"),
+    "conf": ("\u6cd5\u4eba\u8aaa\u660e\u6703", "\u6cd5\u8aaa\u6703",
+             "\u6295\u8cc7\u4eba\u8aaa\u660e\u6703"),
 }
 CLASSES = tuple(KEYWORDS) + ("other",)
 PRE_CLOSE = "13:30:00"

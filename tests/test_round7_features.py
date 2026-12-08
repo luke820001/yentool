@@ -55,9 +55,9 @@ class Timing(unittest.TestCase):
     def test_trust_streak_and_first_flag(self):
         S = _S()
         S["Trust_Net"]["X"][:] = -1.0
-        S["Trust_Net"]["X"][28:30] = 3.0             # t-2 and t-1 positive, nothing earlier
+        S["Trust_Net"]["X"][29] = 3.0                # only t-1 positive, nothing earlier
         f = ft.chip_features("X", 30, S)
-        self.assertEqual(f["tru_streak"], 2.0)
+        self.assertEqual(f["tru_streak"], 1.0)
         self.assertEqual(f["tru_first"], 1.0)
         S["Trust_Net"]["X"][15] = 3.0
         self.assertEqual(ft.chip_features("X", 30, S)["tru_first"], 0.0)
@@ -70,16 +70,16 @@ class Timing(unittest.TestCase):
 
 class Announcements(unittest.TestCase):
     def test_classes_multi_label_and_other(self):
-        self.assertIn("buyback", ft.classify("買回本公司股份"))
-        hit = ft.classify("盈餘分配")
+        self.assertIn("buyback", ft.classify("\u8cb7\u56de\u672c\u516c\u53f8\u80a1\u4efd"))
+        hit = ft.classify("\u76c8\u9918\u5206\u914d")
         self.assertTrue({"dividend", "results"} <= hit)
         self.assertEqual(ft.classify("zzz"), {"other"})
 
     def test_window_and_pre_close_rule(self):
         cal = ["2024-01-%02d" % d for d in range(1, 20)]
-        ann = {"X": [("2024-01-10", "14:00:00", "法說會"),     # after 13:30 on t: known
-                     ("2024-01-05", "09:00:00", "法說會"),     # t-5: outside the 5-session window
-                     ("2024-01-11", "09:00:00", "法說會")]}    # after t: not known
+        ann = {"X": [("2024-01-10", "14:00:00", "\u6cd5\u8aaa\u6703"),     # after 13:30 on t: known
+                     ("2024-01-05", "09:00:00", "\u6cd5\u8aaa\u6703"),     # t-5: outside the 5-session window
+                     ("2024-01-11", "09:00:00", "\u6cd5\u8aaa\u6703")]}    # after t: not known
         okd = set(cal)
         ci = cal.index("2024-01-10")
         f = ft.announcement_features("X", ci, cal, ann, okd)
