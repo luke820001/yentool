@@ -1,7 +1,7 @@
 [
   {
     "month": "2026-12",
-    "run_date": "2026-12-07",
+    "run_date": "2026-12-08",
     "data_end": "2026-12-07",
     "parity_ok": true,
     "refresh": "ok",
@@ -35,6 +35,18 @@
         "status": "rejected",
         "post_n": "-",
         "reason": "disabled"
+      },
+      "r7-for20-high": {
+        "status": "watching",
+        "post_n": 0,
+        "reason": "gates_failed",
+        "post_missing": 0
+      },
+      "r7-yoy-nonneg": {
+        "status": "watching",
+        "post_n": 0,
+        "reason": "gates_failed",
+        "post_missing": 0
       }
     },
     "exit_code": 0

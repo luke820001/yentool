@@ -2,7 +2,16 @@
 
 ---
 
-## 2026-12-08 （第七輪研究：籌碼 × 個股資訊，結論「沒有型態」；研究自動化改為 `auto_adopt`；策略碼沒動）
+## 2026-12-08 （第七輪研究：籌碼 × 個股資訊，結論「沒有型態」；研究自動化改為 `auto_adopt`；登記兩個事後線索候選；策略碼沒動）
+
+### research_monthly: 事前登記兩個第七輪候選（擁有者核准；只登記，不改規則）
+
+- 候選清單新增 `r7-for20-high`（只買外資 20 日淨買超占成交量 > `0.016098309358528406`，即 Q.2 的 +1.61%，探索樣本前半段 66.7 百分位，寫死在模組常數 `CUT`；缺值不買）與 `r7-yoy-nonneg`（略過最新可見月營收 YoY < 0 的交易；缺值照買），兩個都是 `watching`、方向向上。**兩個都是看過探索表之後才選的事後線索（BACKTEST_LOG Q.4：`for20 高` 在事前 533 格家族校正 p 0.154、事後 55 格家族 0.060；`YoY < 0` 事後家族 0.122），從來沒在 556 筆上測過。** 事前登記提交 `71b1885`，細節與限制（556 筆從此不再是這兩個遮罩沒碰過的樣本、只有登記日之後的新交易是新證據、`for20` 只留約三分之一、營收是最新修訂值）寫在 BACKTEST_LOG Q.6。
+- 模組 `archive/research/candidates/r7_for20_high.py`、`r7_yoy_nonneg.py` 直接 import `sandbox_r7_features.py`（新增 `features_for_pairs()`，原邏輯不動，`load_series` 加預設不變的 `margin` 選項）；556 筆確認樣本上新算的特徵與 `features.pkl` 逐筆相同（556 / 556，最大差 0）。
+- `refresh` 新增月營收更新（`data/research_revenue.db`）：只抓沒存的月份加最新已存月份；`--no-refresh`／`--offline`／`--dry-run` 跳過；失敗是報告裡的「資料警告」，不崩潰、不靜默；空頁面不會清掉已存月份。對真網站單獨驗證過一次（補到 2026-11，8 個請求，全部成功）。
+- 候選模組可選匯出 `coverage(ts, df)`；報告候選一節多一張缺值檢查表。沒有 `coverage` 的候選，報告逐字不變。
+- 第一次跑（`candidates --no-refresh`，資料到 2026-12-07）：兩個候選在 563 筆基準交易上七道門檻、K.2 金錢門檻、I.4 對照全數未過；登記日後走完的基準交易 0 筆；狀態都是「觀察中」。報告 `docs/research_reports/2026-12.md` 與 `history.json` 已更新。
+- 測試：`tests/test_research_r7_candidates.py`；全部測試 1599 個通過。沒動 `scanner/`、策略、閘門、出場規則、`STRATEGY_VERSION`、GUI、手機端、線上資料庫。
 
 ### research: 第七輪（BACKTEST_LOG Q 節）——融資融券、月營收、重大訊息 × 法人籌碼
 
