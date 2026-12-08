@@ -2,6 +2,22 @@
 
 ---
 
+## 2026-12-08 （第七輪研究：籌碼 × 個股資訊，結論「沒有型態」；研究自動化改為 `auto_adopt`；策略碼沒動）
+
+### research: 第七輪（BACKTEST_LOG Q 節）——融資融券、月營收、重大訊息 × 法人籌碼
+
+- 事前登記先單獨提交，再算任何報酬統計：探索樣本 3,829 筆（規則不交易的事件：上櫃沒過 CORE+ 994、上市過 CORE+ 836、上市沒過 1,999；與 556 筆 (股票, 訊號日) 交集 0），特徵 14 個籌碼 ＋ 18 個資訊格，假設 533 個，BH q = 0.10，上限 3 個型態進確認。
+- 新研究資料（只在 `data/`，不進 git，`scanner/` 不讀）：融資融券餘額兩板塊 2018-03 ～ 2026-12-07（恆等式 100%、與 FinMind 60/60 相同）、全市場月營收 2018-01 ～ 2026-10（與 FinMind 1,590/1,590 相同）、重大訊息 2022-04-18 ～ 2026-12-07（MOPS 逐日頁，一天一個請求）。新增 `ingestion/margin_history.py`、`revenue_history.py`、`announcement_history.py`、`tools/backfill_*_history.py`、`archive/research/sandbox_r7_*.py`、`tests/test_round7_parsers.py`、`tests/test_round7_features.py`。
+- 結果：BH 通過 0 個（最小校正 p 0.154）、打亂報酬校準 0；**確認步驟沒有執行，沒有型態**；556 筆沒被碰。事後線索（看過表才選的）：外資 20 日淨買超占成交量最高三分之一 +1.1 個百分點，只當資訊。
+- 沒動 `scanner/`、策略、閘門、出場規則、`STRATEGY_VERSION`、GUI、手機端、工作流程、`config/research_candidates.json`。
+
+### research_monthly: 擁有者決定「自動上線」（另一個工作樹的變更，2026-12-08 已推到 origin/main；此條依協調者通知補記）
+
+- 新設定 `auto_adopt`（true）、狀態 `adopted_auto`、子命令 `adopt <id> --commit <sha> [--date] [--strategy-version] [--by auto|owner]`：把採用記錄寫進候選佇列與 `docs/research_reports/history.json`；候選不是 `awaiting_owner` 就拒絕；自動採用還要求該月有一次非警示的執行紀錄，且每月最多一次。
+- `baseline` 與 `candidates` 兩步在釘住的樣本上疊加已採用的過濾器，`parity` 仍用採用前的樣本。工具本身仍然從不改規則；改規則的是每月排程的那個工作階段，並受 `docs/研究自動化.md` 的護欄約束。測試 1520 → 1552。
+
+---
+
 ## 2026-12-07 （每月研究自動化：只出報告、從不改規則；研究資料補到 12-07；策略碼沒動）
 
 ### research: `tools/research_monthly.py` 每月重新驗證現行規則並追蹤事先登記的候選
