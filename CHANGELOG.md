@@ -11,6 +11,7 @@
 - `refresh` 新增月營收更新（`data/research_revenue.db`）：只抓沒存的月份加最新已存月份；`--no-refresh`／`--offline`／`--dry-run` 跳過；失敗是報告裡的「資料警告」，不崩潰、不靜默；空頁面不會清掉已存月份。對真網站單獨驗證過一次（補到 2026-11，8 個請求，全部成功）。
 - 候選模組可選匯出 `coverage(ts, df)`；報告候選一節多一張缺值檢查表。沒有 `coverage` 的候選，報告逐字不變。
 - 第一次跑（`candidates --no-refresh`，資料到 2026-12-07）：兩個候選在 563 筆基準交易上七道門檻、K.2 金錢門檻、I.4 對照全數未過；登記日後走完的基準交易 0 筆；狀態都是「觀察中」。報告 `docs/research_reports/2026-12.md` 與 `history.json` 已更新。
+- 第一次過門檻的結果寫在 BACKTEST_LOG Q.7：`r7-for20-high` 沒有從探索樣本搬到實際交易樣本（OLD 保留 59.6% 對被濾掉 72.4%、I.4 勝率百分位 5.5、交易頻率每月 6.78 → 1.78 筆、CAGR 每個槽位數都下降），`r7-yoy-nonneg` 方向對但效果小、與隨機刪除分不出來；兩個仍是 `watching`，現行規則沒動。
 - 測試：`tests/test_research_r7_candidates.py`；全部測試 1599 個通過。沒動 `scanner/`、策略、閘門、出場規則、`STRATEGY_VERSION`、GUI、手機端、線上資料庫。
 
 ### research: 第七輪（BACKTEST_LOG Q 節）——融資融券、月營收、重大訊息 × 法人籌碼
