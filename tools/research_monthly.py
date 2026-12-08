@@ -1,19 +1,28 @@
 """
-research_monthly.py -- monthly, REPORT-ONLY re-validation of the shipped rule.
-ASCII only. See docs/ (the research-automation guide) for the owner-facing text.
+research_monthly.py -- monthly re-validation of the shipped rule (the tool
+itself only REPORTS; it never edits the rule). ASCII only. See docs/ (the
+research-automation guide) for the owner-facing text.
 
     python tools/research_monthly.py all                 # everything, in order
     python tools/research_monthly.py all --no-refresh    # no network
     python tools/research_monthly.py refresh [--dry-run]
     python tools/research_monthly.py build | parity | baseline | candidates | report
+    python tools/research_monthly.py adopt <candidate_id> --commit <sha>
+           [--date YYYY-MM-DD] [--strategy-version TEXT] [--by auto|owner]
 
 HARD RULE: this tool never changes the live rule. It does not edit scanner/,
-DEFAULT_RULE, STRATEGY_VERSION, the phone app or the GUI, and it never writes
-`adopted_by_owner` into the candidate queue (only the owner can). It reads the
+DEFAULT_RULE, STRATEGY_VERSION, the phone app or the GUI. Going live is a code
+change made by the owner or, under config auto_adopt (owner decision
+2026-12-08), by the monthly scheduled Claude session through a coding
+subagent. The tool only keeps the books: `all` / `candidates` can move a
+candidate to `awaiting_owner` ("every go-live condition met") and nothing
+further; only the explicit `adopt` subcommand writes adopted_auto /
+adopted_by_owner (+ date, commit) into the queue and an adoption record into
+history.json, and only for a candidate that is awaiting_owner. It reads the
 live databases not at all; it writes only: the three research DBs +
 data/research_taiex.csv (refresh, after a one-time backup), a dated cache
-directory outside git, docs/research_reports/<YYYY-MM>.md + history.json and
-the `awaiting_owner` status of a candidate.
+directory outside git, docs/research_reports/<YYYY-MM>.md + history.json, the
+candidate queue (awaiting_owner / adopt) and nothing else.
 
 Steps
   refresh     top the research DBs up to the latest completed session. APPEND
@@ -24,11 +33,16 @@ Steps
   build       r4_common.py build into a NEW dated cache dir.
   parity      frozen-window reproduction against the pinned cache.
   baseline    shipped rule on OLD / REC / NEW, drift verdict, live record.
-  candidates  pre-registered queue through the harness gates.
+              Adopted candidates' filters are applied on top of the pinned
+              base sample (parity is NOT: it keeps checking the pre-adoption
+              base, because it checks that the data was not touched).
+  candidates  pre-registered queue through the harness gates (against the
+              live rule = base + adopted filters). Adopted ones are not re-run.
   report      docs/research_reports/<month>.md + history.json.
+  adopt       record that a candidate went live (see above); no data needed.
 
-Exit codes: 0 ok | 1 tool error | 2 parity / data alarm | 3 drift alert or a
-candidate awaiting the owner.
+Exit codes: 0 ok | 1 tool error (also: adopt refused) | 2 parity / data alarm |
+3 drift alert or a candidate that has met every go-live condition.
 
 Paths: --cache-dir / RESEARCH_CACHE_DIR (exact dir) or RESEARCH_CACHE_ROOT
 (parent; the dir is <root>/<data_end>); --pinned-cache / RESEARCH_PINNED_CACHE
@@ -716,6 +730,38 @@ def read_live_record(ctx, data_end, fetch=None):
                                 save_to=save_to, root=ROOT)
 
 
+def _adopted_queue(ctx):
+    """Adopted entries of the candidate queue (validated), [] if no queue."""
+    if not os.path.exists(ctx.cand_path):
+        return []
+    entries = lib.validate_candidates(lib.read_json(ctx.cand_path), ctx.today, ROOT)
+    return lib.adopted_entries(entries)
+
+
+def apply_adopted_filters(adopted, ts_ok, d0, d1):
+    """The research version of the LIVE rule: the pinned base sample (already
+    without provisional trades) AND every adopted candidate's keep_mask.
+    Returns (ts, d0, d1, info). With no adopted entry nothing changes."""
+    if not adopted:
+        return ts_ok, d0, d1, []
+    masks, info = [], []
+    for e in adopted:
+        m = np.asarray(_load_candidate_fn(e)(ts_ok, d0), bool)
+        if len(m) != len(d0):
+            raise lib.ConfigError("%s: mask length %d != %d trades"
+                                  % (e["id"], len(m), len(d0)))
+        masks.append(m)
+    keep = lib.combine_masks(masks, len(d0))
+    idx = np.flatnonzero(keep)
+    for e, m in zip(adopted, masks):
+        info.append(dict(id=e["id"], adopted_date=e.get("adopted_date"),
+                         adopted_commit=e.get("adopted_commit"),
+                         strategy_version=e.get("strategy_version"),
+                         own_kept=int(m.sum()), kept=int(keep.sum()), of=int(len(d0))))
+    return ([ts_ok[i] for i in idx], d0.iloc[idx].reset_index(drop=True),
+            d1.iloc[idx].reset_index(drop=True), info)
+
+
 def _money_rows(r4, df, mcfg):
     if len(df) < mcfg["min_trades"]:
         return []
@@ -739,8 +785,18 @@ def step_baseline(ctx, state):
     ts, b0, b1 = r4.base("research", "core")
     prov = _provisional_mask(r4, ts, b0)
     ok = ~prov
-    w0 = lib.add_windows(b0[ok].reset_index(drop=True), rf, freeze)
-    w1 = lib.add_windows(b1[ok].reset_index(drop=True), rf, freeze)
+    ts_ok = [t for t, k in zip(ts, ok) if k]
+    d0, d1 = b0[ok].reset_index(drop=True), b1[ok].reset_index(drop=True)
+    adopted = _adopted_queue(ctx)
+    pre_n = {}
+    if adopted:
+        pre = lib.add_windows(d0, rf, freeze)
+        pre_n = {w: int((pre["window"] == w).sum()) for w in ("OLD", "REC", "NEW")}
+        say("baseline: applying %d adopted filter(s) on top of the pinned base sample: %s"
+            % (len(adopted), [e["id"] for e in adopted]))
+    ts_ok, d0, d1, adopted_info = apply_adopted_filters(adopted, ts_ok, d0, d1)
+    w0 = lib.add_windows(d0, rf, freeze)
+    w1 = lib.add_windows(d1, rf, freeze)
     windows, money = {}, {}
     for w in ("OLD", "REC", "NEW"):
         a, b = w0[w0["window"] == w], w1[w1["window"] == w]
@@ -769,6 +825,7 @@ def step_baseline(ctx, state):
     de = ctx.data_end()
     state["baseline"] = dict(
         windows=windows, money=money, drift=drift, gate=gate,
+        adopted=adopted_info, pre_adoption_n=pre_n,
         provisional_total=int(prov.sum()), provisional_new=prov_new,
         provisional_list=["%s %s" % (t["sig"], t["sid"]) for i, t in enumerate(ts) if prov[i]][:30],
         newly_complete=newly, live_record=read_live_record(ctx, de),
@@ -824,6 +881,8 @@ def step_candidates(ctx, state):
                                    (e["status"] == "watching" and e.get("enabled", True)))]
     if only and not todo:
         raise lib.ConfigError("no candidate with id %r" % only)
+    if only and todo[0]["status"] in lib.ADOPTED_STATUSES:
+        raise lib.ConfigError("candidate %r is already adopted (part of the live rule)" % only)
     r4 = get_r4(ctx.cache_dir) if todo else None
     if todo:
         ts, b0, b1 = r4.base("research", "core")
@@ -832,6 +891,9 @@ def step_candidates(ctx, state):
         ts_ok = [ts[i] for i in keepi]
         d0 = b0.iloc[keepi].reset_index(drop=True)
         d1 = b1.iloc[keepi].reset_index(drop=True)
+        # a new candidate is judged against the rule that is LIVE: the pinned
+        # base sample with the adopted filters already applied
+        ts_ok, d0, d1, _ = apply_adopted_filters(lib.adopted_entries(entries), ts_ok, d0, d1)
     results = {}
     for e in todo:
         say("candidate %s ..." % e["id"])
@@ -849,6 +911,13 @@ def step_candidates(ctx, state):
     transitions = []
     for e in entries:
         r = results.get(e["id"])
+        if e["status"] in lib.ADOPTED_STATUSES:
+            out["items"].append(dict(id=e["id"], status=e["status"], registered=e["registered"],
+                                     post_n="-", gates="-", reason="adopted",
+                                     adopted_date=e.get("adopted_date"),
+                                     adopted_commit=e.get("adopted_commit"),
+                                     strategy_version=e.get("strategy_version")))
+            continue
         if only:
             if r:
                 out["manual"].append(dict(id=e["id"], **r))
@@ -858,6 +927,8 @@ def step_candidates(ctx, state):
             continue
         if r is None:
             reason = "disabled" if not e.get("enabled", True) else "not_watching"
+            if e["status"] == "awaiting_owner":
+                reason = "awaiting_adoption"
             out["items"].append(dict(id=e["id"], status=e["status"], registered=e["registered"],
                                      post_n="-", gates="-", reason=reason))
             continue
@@ -873,7 +944,7 @@ def step_candidates(ctx, state):
                     e["status"] = "awaiting_owner"
                     e["awaiting_since"] = ctx.today
         lib.write_json(ctx.cand_path, doc)
-        say("candidates: %s -> awaiting_owner (written to %s)"
+        say("candidates: %s -> awaiting_owner = every go-live condition met (written to %s)"
             % ([t[0] for t in transitions], ctx.cand_path))
 
 
@@ -882,6 +953,7 @@ def step_report(ctx, state):
     text = lib.read_json(ctx.text_path)
     state["freeze_date"] = ctx.cfg["freeze_date"]
     state["recent_from"] = ctx.cfg.get("recent_from")
+    state["auto_adopt"] = lib.is_auto_adopt(ctx.cfg)
     save_state(ctx, state)
     body = lib.render_report(state, text)
     os.makedirs(ctx.report_dir, exist_ok=True)
@@ -895,6 +967,39 @@ def step_report(ctx, state):
                        lib.history_record(state, code))
     state["report_path"] = path
     say("report: %s (exit code %d)" % (path, code))
+
+
+# ================================================================== adopt
+def cmd_adopt(ctx):
+    """`adopt <id> --commit <sha>`: bookkeeping only. Nothing is written
+    unless every check passes; no git call, no rule change."""
+    a = ctx.args
+    if not a.candidate_id:
+        raise lib.AdoptRefused("adopt needs a candidate id")
+    if not a.commit:
+        raise lib.AdoptRefused("adopt needs --commit <sha> (the commit that put it live)")
+    by = a.by or "auto"
+    date = a.date or ctx.today
+    doc = lib.read_json(ctx.cand_path)
+    lib.validate_candidates(doc, ctx.today, ROOT)
+    hist_path = os.path.join(ctx.report_dir, "history.json")
+    if by == "auto":
+        why = lib.auto_adopt_guard(lib.read_history(hist_path), date[:7])
+        if why:
+            raise lib.AdoptRefused("automatic adoption refused: " + "; ".join(why))
+    rec = lib.adopt_candidate(doc, a.candidate_id, by, a.commit, date, ctx.today,
+                              lib.is_auto_adopt(ctx.cfg), a.strategy_version)
+    lib.write_json(ctx.cand_path, doc)
+    try:
+        lib.append_adoption(hist_path, rec)
+    except Exception as exc:
+        say("WARNING: the queue was updated but history.json was not (%s); add this "
+            "record to history.json by hand: %s" % (exc, json.dumps(rec)))
+        raise
+    say("adopted %s (%s) at commit %s on %s" % (rec["candidate"], rec["by"], rec["commit"],
+                                                  rec["date"]))
+    say("undo: git revert %s, then set the candidate's status back by hand" % rec["commit"])
+    return lib.EXIT_OK
 
 
 # ================================================================== main
@@ -931,7 +1036,12 @@ def run_all(ctx, state):
 
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], prog="research_monthly.py")
-    p.add_argument("command", choices=STEPS + ("all",))
+    p.add_argument("command", choices=STEPS + ("all", "adopt"))
+    p.add_argument("candidate_id", nargs="?", help="adopt: the candidate id")
+    p.add_argument("--commit", help="adopt: the commit (7-40 hex) that put it live")
+    p.add_argument("--date", help="adopt: YYYY-MM-DD (default: today)")
+    p.add_argument("--strategy-version", help="adopt: the new STRATEGY_VERSION text")
+    p.add_argument("--by", choices=("auto", "owner"), help="adopt: who (default auto)")
     p.add_argument("--no-refresh", action="store_true", help="skip the network refresh")
     p.add_argument("--dry-run", action="store_true", help="refresh: print the plan only")
     p.add_argument("--force-build", action="store_true", help="rebuild even if the cache matches")
@@ -952,8 +1062,10 @@ def main(argv=None):
     os.chdir(ROOT)
     try:
         ctx = Ctx(args)
-        state = load_state(ctx)
         cmd = args.command
+        if cmd == "adopt":
+            return cmd_adopt(ctx)
+        state = load_state(ctx)
         if cmd == "all":
             run_all(ctx, state)
         else:
@@ -970,6 +1082,9 @@ def main(argv=None):
         code = lib.final_exit_code(state)
         say("exit code %d" % code)
         return code
+    except lib.AdoptRefused as exc:
+        say("ADOPT REFUSED: %s" % exc)
+        return lib.EXIT_ERROR
     except lib.ConfigError as exc:
         say("CONFIG ERROR: %s" % exc)
         return lib.EXIT_ERROR

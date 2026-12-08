@@ -1094,5 +1094,453 @@ class TestConfigFiles(unittest.TestCase):
             self.assertEqual(list(mask), [True, False, False, False, False])
 
 
+# ------------------------------------------------------- auto adoption
+def _awaiting_state(**over):
+    st = _full_state(**over)
+    st["candidates"]["items"] = [
+        dict(id="demo", status="awaiting_owner", registered="2026-12-07", post_n=40,
+             gates="7:ok K2:ok I4:ok", reason="awaiting_adoption")]
+    return st
+
+
+class TestAutoAdoptWording(unittest.TestCase):
+    def test_shipped_switch_is_on_and_documented(self):
+        self.assertIs(CFG["auto_adopt"], True)
+        self.assertTrue(CFG.get("auto_adopt_note"))
+        self.assertTrue(lib.is_auto_adopt(CFG))
+
+    def test_switch_must_be_a_bool_and_absent_means_off(self):
+        c = copy.deepcopy(CFG)
+        c["auto_adopt"] = "yes"
+        with self.assertRaises(lib.ConfigError):
+            lib.validate_config(c)
+        del c["auto_adopt"]
+        lib.validate_config(c)
+        self.assertFalse(lib.is_auto_adopt(c))
+
+    def test_auto_on_says_it_will_be_put_live_not_waiting_for_the_owner(self):
+        body = lib.render_report(_awaiting_state(auto_adopt=True), TEXT)
+        concl = body.split(TEXT["h_data"])[0]
+        self.assertIn("demo", concl)
+        self.assertIn(TEXT["concl_owner_waiting_auto"].split("{")[0], concl)
+        self.assertNotIn(TEXT["concl_owner_waiting"].split("{")[0], body)
+        self.assertNotIn(TEXT["concl_never_adopts"], body)
+        self.assertIn(TEXT["concl_never_adopts_auto"], concl)
+        self.assertIn("auto_adopt", concl)
+        self.assertIn("git revert", concl)
+        self.assertIn(TEXT["status_awaiting_owner_auto"], body)
+        self.assertIn(TEXT["cand_explain_auto"].split("{")[0], body)
+        notdone = body.split(TEXT["h_notdone"])[1]
+        for k in TEXT["notdone_items_auto"]:
+            self.assertIn(k, notdone)
+        self.assertIn("auto_adopt", notdone)
+        self.assertIn("git revert", notdone)
+        self.assertNotIn(TEXT["notdone_items"][1], notdone)    # "only you can set adopted"
+
+    def test_auto_off_is_worded_exactly_as_before(self):
+        plain = lib.render_report(_awaiting_state(), TEXT)
+        off = lib.render_report(_awaiting_state(auto_adopt=False), TEXT)
+        self.assertEqual(plain, off)
+        self.assertIn(TEXT["concl_owner_waiting"].split("{")[0], off)
+        self.assertIn(TEXT["concl_never_adopts"], off)
+        self.assertIn(TEXT["status_awaiting_owner"], off)
+        self.assertIn(TEXT["cand_explain"].split("{")[0], off)
+        for k in TEXT["notdone_items"]:
+            self.assertIn(k, off)
+        self.assertNotIn("auto_adopt", off)
+        self.assertNotIn(TEXT["concl_owner_waiting_auto"].split("{")[0], off)
+
+    def test_no_candidate_waiting_wording(self):
+        on = lib.render_report(_full_state(auto_adopt=True), TEXT)
+        self.assertIn(TEXT["concl_owner_none_auto"], on)
+        off = lib.render_report(_full_state(auto_adopt=False), TEXT)
+        self.assertIn(TEXT["concl_owner_none"], off)
+
+    def test_adopted_candidates_are_listed_with_date_and_commit(self):
+        st = _full_state(auto_adopt=True)
+        st["candidates"]["items"] = [
+            dict(id="demo-a", status="adopted_auto", registered="2026-12-07", post_n="-",
+                 gates="-", reason="adopted", adopted_date="2027-01-05",
+                 adopted_commit="abc1234def5678", strategy_version="v9"),
+            dict(id="demo-b", status="adopted_by_owner", registered="2026-12-07", post_n="-",
+                 gates="-", reason="adopted", adopted_date="2027-02-02",
+                 adopted_commit="1234567")]
+        body = lib.render_report(st, TEXT)
+        self.assertIn("2027-01-05", body)
+        self.assertIn("abc1234def56", body)
+        self.assertIn("v9", body)
+        self.assertIn("2027-02-02", body)
+        self.assertIn(TEXT["status_adopted_auto"], body)
+        self.assertIn(TEXT["status_adopted_by_owner"], body)
+        self.assertIn(TEXT["h_adopted"], body)
+        self.assertIn(TEXT["adopted_by_auto"], body)
+        self.assertIn(TEXT["adopted_by_owner"], body)
+        self.assertEqual(lib.final_exit_code(st), 0)      # adopted is not "attention"
+
+    def test_adopted_baseline_note_says_pre_adoption_plus_filters(self):
+        st = _full_state(auto_adopt=True)
+        st["baseline"]["adopted"] = [dict(id="demo-a", of=556, kept=300)]
+        st["baseline"]["pre_adoption_n"] = dict(OLD=210, REC=346, NEW=0)
+        body = lib.render_report(st, TEXT)
+        sec = body.split(TEXT["h_baseline"])[1].split(TEXT["h_candidates"])[0]
+        self.assertIn("demo-a", sec)
+        self.assertIn("556", sec)
+        self.assertIn("300", sec)
+        self.assertIn("70.81", sec)
+        plain = lib.render_report(_full_state(auto_adopt=True), TEXT)
+        self.assertNotIn(TEXT["baseline_adopted_note"].split("{")[0], plain)
+        rec = lib.history_record(st, 0)
+        self.assertEqual(rec["adopted_filters"], ["demo-a"])
+        self.assertNotIn("adopted_filters", lib.history_record(_full_state(), 0))
+
+    def test_step_report_takes_the_switch_from_the_config(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        class C:
+            pass
+        for flag in (True, False):
+            c = C()
+            c.month, c.today, c.report_dir = "2026-12", "2026-12-07", tmp
+            c.text_path = str(ROOT / "config" / "research_report_text.json")
+            c.cfg = dict(CFG, auto_adopt=flag)
+            c.cache_dir = os.path.join(tmp, "cache")
+            c.data_end = lambda: "2026-12-04"
+            cli.step_report(c, _awaiting_state())
+            body = Path(tmp, "2026-12.md").read_text(encoding="utf-8")
+            self.assertEqual("auto_adopt" in body, flag)
+
+
+class TestAdoptLib(unittest.TestCase):
+    SHA = "abc1234"
+
+    def _doc(self, status="awaiting_owner"):
+        return {"candidates": [
+            {"id": "demo-one", "registered": "2026-12-07", "hypothesis": "h",
+             "module": "archive/research/candidates/example_str20_floor.py",
+             "function": "keep_mask", "expected_direction": "up", "status": status,
+             "source": "BACKTEST_LOG X"}]}
+
+    def _adopt(self, doc, **kw):
+        a = dict(cid="demo-one", by="auto", commit=self.SHA, date="2027-01-05",
+                 today="2027-01-05", auto_adopt=True)
+        a.update(kw)
+        return lib.adopt_candidate(doc, **a)
+
+    def test_success_writes_status_date_commit_version_and_a_record(self):
+        doc = self._doc()
+        rec = self._adopt(doc, strategy_version="2027.01-demo", commit="ABC1234DEF")
+        e = doc["candidates"][0]
+        self.assertEqual(e["status"], "adopted_auto")
+        self.assertEqual((e["adopted_date"], e["adopted_commit"], e["strategy_version"]),
+                         ("2027-01-05", "abc1234def", "2027.01-demo"))
+        self.assertEqual((rec["kind"], rec["month"], rec["candidate"], rec["by"]),
+                         ("adoption", "2027-01", "demo-one", "auto"))
+        lib.validate_candidates(doc, "2027-01-05", str(ROOT))      # still a valid queue
+
+    def test_owner_path_writes_adopted_by_owner_even_with_the_switch_off(self):
+        doc = self._doc()
+        self._adopt(doc, by="owner", auto_adopt=False)
+        self.assertEqual(doc["candidates"][0]["status"], "adopted_by_owner")
+
+    def test_every_refusal_leaves_the_doc_untouched(self):
+        for status in ("watching", "rejected", "adopted_auto", "adopted_by_owner"):
+            doc = self._doc(status)
+            before = copy.deepcopy(doc)
+            with self.assertRaises(lib.AdoptRefused, msg=status):
+                self._adopt(doc)
+            self.assertEqual(doc, before)
+        bad = (dict(cid="nope"), dict(commit="xyz"), dict(commit="abc12"),
+               dict(commit="a" * 41), dict(commit=None), dict(date="2027-1-5"),
+               dict(date="2027-01-06"), dict(by="me"), dict(auto_adopt=False),
+               dict(strategy_version="  "))
+        for kw in bad:
+            doc = self._doc()
+            before = copy.deepcopy(doc)
+            with self.assertRaises(lib.AdoptRefused, msg=str(kw)):
+                self._adopt(doc, **kw)
+            self.assertEqual(doc, before, str(kw))
+
+    def test_sha_boundaries(self):
+        for sha in ("a" * 7, "0123456789abcdef" * 2 + "01234567"):
+            self._adopt(self._doc(), commit=sha)
+
+    def test_adopted_statuses_never_come_out_of_decide_status(self):
+        view = dict(base=dict(n=40, win=60.0, mean=1.0), kept=dict(n=20, win=70.0, mean=2.0))
+        for st in ("adopted_auto", "adopted_by_owner"):
+            self.assertEqual(lib.decide_status(dict(status=st, expected_direction="up"),
+                                               True, view, 30)[0], st)
+        for st in ("watching", "rejected", "awaiting_owner"):
+            out = lib.decide_status(dict(status=st, expected_direction="up"), True, view, 30)[0]
+            self.assertNotIn(out, lib.ADOPTED_STATUSES)
+
+    def test_guard_needs_a_clean_run_and_one_adoption_per_month(self):
+        run = dict(month="2027-01", run_date="2027-01-03", exit_code=3, parity_ok=True)
+        self.assertEqual(lib.auto_adopt_guard([run], "2027-01"), [])
+        self.assertTrue(lib.auto_adopt_guard([], "2027-01"))                 # no run at all
+        self.assertTrue(lib.auto_adopt_guard([run], "2027-02"))              # other month
+        self.assertTrue(lib.auto_adopt_guard([dict(run, exit_code=2)], "2027-01"))
+        self.assertTrue(lib.auto_adopt_guard([dict(run, parity_ok=False)], "2027-01"))
+        prior = dict(kind="adoption", month="2027-01", candidate="x", by="auto", commit="abc1234")
+        self.assertTrue(lib.auto_adopt_guard([run, prior], "2027-01"))
+        self.assertEqual(lib.auto_adopt_guard([run, dict(prior, by="owner")], "2027-01"), [])
+
+    def test_validate_candidates_checks_adopted_fields_when_present(self):
+        doc = self._doc("adopted_auto")
+        lib.validate_candidates(doc, "2027-01-05", str(ROOT))    # fields may be absent
+        doc["candidates"][0].update(adopted_date="2027-01-05", adopted_commit="abc1234")
+        lib.validate_candidates(doc, "2027-01-05", str(ROOT))
+        for k, v in (("adopted_commit", "zz"), ("adopted_date", "soon")):
+            d = copy.deepcopy(doc)
+            d["candidates"][0][k] = v
+            with self.assertRaises(lib.ConfigError):
+                lib.validate_candidates(d, "2027-01-05", str(ROOT))
+
+    def test_history_keeps_adoption_records_across_month_reruns(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        p = os.path.join(tmp, "history.json")
+        lib.update_history(p, dict(month="2027-01", run_date="a", exit_code=3))
+        rec = self._adopt(self._doc())
+        lib.append_adoption(p, rec)
+        lib.append_adoption(p, rec)                            # a retry does not duplicate
+        h = lib.update_history(p, dict(month="2027-01", run_date="b", exit_code=0))
+        self.assertEqual([(x.get("kind"), x.get("run_date")) for x in h],
+                         [(None, "b"), ("adoption", None)])
+        lib.update_history(p, dict(month="2026-12", run_date="c"))
+        self.assertEqual([x["month"] for x in lib.read_history(p)],
+                         ["2026-12", "2027-01", "2027-01"])
+        open(p, "rb").read().decode("ascii")
+
+
+class TestAdoptCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.cfg = os.path.join(self.tmp, "cfg.json")
+        self.cands = os.path.join(self.tmp, "cands.json")
+        self.rep = os.path.join(self.tmp, "reports")
+        self.hist = os.path.join(self.rep, "history.json")
+        lib.write_json(self.cfg, dict(CFG, auto_adopt=True))
+        self._queue("awaiting_owner")
+        lib.write_json(self.hist, [dict(month="2027-01", run_date="2027-01-03",
+                                        exit_code=3, parity_ok=True)])
+
+    def _queue(self, status):
+        lib.write_json(self.cands, {"candidates": [
+            {"id": "demo-one", "registered": "2026-12-07", "hypothesis": "h",
+             "module": "archive/research/candidates/example_str20_floor.py",
+             "function": "keep_mask", "expected_direction": "up", "status": status,
+             "source": "BACKTEST_LOG X"}]})
+
+    def _run(self, *extra, cfg=None):
+        argv = ["adopt", "demo-one", "--commit", "abc1234", "--today", "2027-01-05",
+                "--config", cfg or self.cfg, "--candidates", self.cands,
+                "--report-dir", self.rep] + list(extra)
+        return cli.main(argv)
+
+    def _bytes(self):
+        return (open(self.cands, "rb").read(), open(self.hist, "rb").read())
+
+    def test_success_writes_the_queue_and_the_history(self):
+        self.assertEqual(self._run("--strategy-version", "v1"), 0)
+        e = lib.read_json(self.cands)["candidates"][0]
+        self.assertEqual((e["status"], e["adopted_date"], e["adopted_commit"],
+                          e["strategy_version"]), ("adopted_auto", "2027-01-05", "abc1234", "v1"))
+        h = lib.read_json(self.hist)
+        self.assertEqual(h[-1]["kind"], "adoption")
+        self.assertEqual((h[-1]["candidate"], h[-1]["commit"], h[-1]["by"]),
+                         ("demo-one", "abc1234", "auto"))
+        self.assertEqual(h[0]["run_date"], "2027-01-03")          # the run record is intact
+
+    def test_explicit_date_and_owner(self):
+        self.assertEqual(self._run("--by", "owner", "--date", "2027-01-04"), 0)
+        e = lib.read_json(self.cands)["candidates"][0]
+        self.assertEqual((e["status"], e["adopted_date"]), ("adopted_by_owner", "2027-01-04"))
+
+    def test_refused_when_not_awaiting_nothing_written(self):
+        for status in ("watching", "rejected", "adopted_auto"):
+            self._queue(status)
+            before = self._bytes()
+            self.assertEqual(self._run(), 1, status)
+            self.assertEqual(self._bytes(), before, status)
+
+    def test_refused_without_the_switch_for_auto_but_owner_may(self):
+        off = os.path.join(self.tmp, "off.json")
+        lib.write_json(off, dict(CFG, auto_adopt=False))
+        before = self._bytes()
+        self.assertEqual(self._run(cfg=off), 1)
+        self.assertEqual(self._bytes(), before)
+        self.assertEqual(self._run("--by", "owner", cfg=off), 0)
+
+    def test_refused_on_bad_sha_missing_commit_unknown_id(self):
+        before = self._bytes()
+        self.assertEqual(cli.main(["adopt", "demo-one", "--commit", "nothex!", "--today",
+                                   "2027-01-05", "--config", self.cfg, "--candidates", self.cands,
+                                   "--report-dir", self.rep]), 1)
+        self.assertEqual(cli.main(["adopt", "demo-one", "--today", "2027-01-05",
+                                   "--config", self.cfg, "--candidates", self.cands,
+                                   "--report-dir", self.rep]), 1)
+        self.assertEqual(cli.main(["adopt", "--commit", "abc1234", "--today", "2027-01-05",
+                                   "--config", self.cfg, "--candidates", self.cands,
+                                   "--report-dir", self.rep]), 1)
+        self.assertEqual(cli.main(["adopt", "other", "--commit", "abc1234", "--today",
+                                   "2027-01-05", "--config", self.cfg, "--candidates",
+                                   self.cands, "--report-dir", self.rep]), 1)
+        self.assertEqual(self._bytes(), before)
+
+    def test_auto_refused_after_a_data_alarm_or_without_a_run(self):
+        lib.write_json(self.hist, [dict(month="2027-01", run_date="2027-01-03",
+                                        exit_code=2, parity_ok=False)])
+        before = self._bytes()
+        self.assertEqual(self._run(), 1)
+        self.assertEqual(self._bytes(), before)
+        lib.write_json(self.hist, [])
+        before = self._bytes()
+        self.assertEqual(self._run(), 1)
+        self.assertEqual(self._bytes(), before)
+
+    def test_second_automatic_adoption_in_the_same_month_is_refused(self):
+        self.assertEqual(self._run(), 0)
+        doc = lib.read_json(self.cands)
+        doc["candidates"].append(dict(doc["candidates"][0], id="demo-two", status="awaiting_owner"))
+        lib.write_json(self.cands, doc)
+        before = self._bytes()
+        self.assertEqual(cli.main(["adopt", "demo-two", "--commit", "def5678", "--today",
+                                   "2027-01-20", "--config", self.cfg, "--candidates", self.cands,
+                                   "--report-dir", self.rep]), 1)
+        self.assertEqual(self._bytes(), before)
+
+    def test_adopt_needs_no_data_and_calls_no_git(self):
+        import inspect
+        src = inspect.getsource(cli.cmd_adopt) + inspect.getsource(lib.adopt_candidate)
+        for word in ("subprocess", "Popen", "os.system", "check_output"):
+            self.assertNotIn(word, src)
+
+
+class TestAdoptedInTheRun(unittest.TestCase):
+    """Adopted candidates: skipped by the candidate run, filters applied to the
+    baseline sample, nothing ever sets an adopted status by itself."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.ts, rows = [], []
+        for i in range(60):
+            good = i % 2 == 0
+            self.ts.append(dict(sig="2026-12-%02d" % (8 + i % 20), sid=str(2000 + i),
+                                str20=0.05 if good else 0.0, dates=["x"] * 26))
+            rows.append(dict(sig=self.ts[-1]["sig"], sid=self.ts[-1]["sid"],
+                             ret=4.0 if good else -3.0, why="lock", exit_bar=5))
+        self.d0 = pd.DataFrame(rows)
+        self.d1 = self.d0.copy()
+
+    def _entry(self, cid, status, **kw):
+        e = {"id": cid, "registered": "2026-12-07", "hypothesis": "demo",
+             "module": "archive/research/candidates/example_str20_floor.py",
+             "function": "keep_mask", "expected_direction": "up", "status": status,
+             "source": "BACKTEST_LOG N.2", "adopted_date": "2027-01-05",
+             "adopted_commit": "abc1234"} if status.startswith("adopted") else {
+            "id": cid, "registered": "2026-12-07", "hypothesis": "demo",
+            "module": "archive/research/candidates/example_str20_floor.py",
+            "function": "keep_mask", "expected_direction": "up", "status": status,
+            "source": "BACKTEST_LOG N.2"}
+        e.update(kw)
+        return e
+
+    def _ctx(self, entries, auto=True):
+        path = os.path.join(self.tmp, "cands.json")
+        lib.write_json(path, {"candidates": entries})
+
+        class A:
+            only = None
+
+        class C:
+            pass
+        c = C()
+        c.args, c.cand_path, c.today = A(), path, "2027-01-10"
+        c.cfg = dict(CFG, auto_adopt=auto)
+        c.cache_dir = self.tmp
+        return c, {"parity": {"status": "ok"}}
+
+    def _run_step(self, ctx, st):
+        fake = _FakeR4(self.ts, self.d0, self.d1)
+        orig = cli.get_r4
+        cli.get_r4 = lambda cache: fake
+        try:
+            cli.step_candidates(ctx, st)
+        finally:
+            cli.get_r4 = orig
+        return lib.read_json(ctx.cand_path)["candidates"]
+
+    def test_adopted_entries_are_not_rerun_and_are_listed_with_their_commit(self):
+        for status in lib.ADOPTED_STATUSES:
+            ctx, st = self._ctx([self._entry("demo-a", status)])
+            _FakeR4.calls = []
+            out = self._run_step(ctx, st)
+            self.assertEqual(out[0]["status"], status)
+            self.assertEqual(_FakeR4.calls, [])
+            item = st["candidates"]["items"][0]
+            self.assertEqual((item["status"], item["reason"], item["adopted_commit"]),
+                             (status, "adopted", "abc1234"))
+
+    def test_only_refuses_an_adopted_candidate(self):
+        ctx, st = self._ctx([self._entry("demo-a", "adopted_auto")])
+        ctx.args.only = "demo-a"
+        with self.assertRaises(lib.ConfigError):
+            self._run_step(ctx, st)
+
+    def test_awaiting_owner_is_kept_and_labelled_as_waiting_for_adoption(self):
+        ctx, st = self._ctx([self._entry("demo-w", "awaiting_owner")])
+        out = self._run_step(ctx, st)
+        self.assertEqual(out[0]["status"], "awaiting_owner")
+        self.assertEqual(st["candidates"]["items"][0]["reason"], "awaiting_adoption")
+        self.assertEqual(lib.final_exit_code(st), 3)
+
+    def test_the_run_never_writes_an_adopted_status_even_when_auto_is_on(self):
+        for auto in (True, False):
+            ctx, st = self._ctx([self._entry("demo-w", "watching")], auto=auto)
+            out = self._run_step(ctx, st)
+            self.assertEqual(out[0]["status"], "awaiting_owner")
+            self.assertNotIn("adopted_date", out[0])
+            self.assertNotIn("adopted_commit", out[0])
+
+    def test_a_new_candidate_is_judged_against_the_live_rule(self):
+        # demo-a (str20 >= 0.04) is live: the other candidate only sees those 30 trades
+        ctx, st = self._ctx([self._entry("demo-a", "adopted_auto"),
+                             self._entry("demo-b", "watching")])
+        _FakeR4.calls = []
+        self._run_step(ctx, st)
+        self.assertEqual(_FakeR4.calls, [("demo-b", 30)])
+        self.assertEqual(st["candidates"]["items"][1]["post_n"], 30)
+
+    def test_apply_adopted_filters(self):
+        adopted = [self._entry("demo-a", "adopted_auto")]
+        ts, d0, d1, info = cli.apply_adopted_filters(adopted, self.ts, self.d0, self.d1)
+        self.assertEqual((len(ts), len(d0), len(d1)), (30, 30, 30))
+        self.assertTrue(all(t["str20"] >= 0.04 for t in ts))
+        self.assertEqual([t["sid"] for t in ts], list(d0["sid"]))
+        self.assertEqual((info[0]["id"], info[0]["kept"], info[0]["of"]), ("demo-a", 30, 60))
+        self.assertEqual(list(d0.index), list(range(30)))
+        # nothing adopted: the very same objects come back
+        same = cli.apply_adopted_filters([], self.ts, self.d0, self.d1)
+        self.assertIs(same[0], self.ts)
+        self.assertIs(same[1], self.d0)
+        self.assertEqual(same[3], [])
+
+    def test_combined_filters_are_an_and(self):
+        m = lib.combine_masks([np.array([1, 1, 0, 0], bool), np.array([1, 0, 1, 0], bool)], 4)
+        self.assertEqual(list(m), [True, False, False, False])
+        self.assertEqual(list(lib.combine_masks([], 3)), [True, True, True])
+        with self.assertRaises(lib.ConfigError):
+            lib.combine_masks([np.array([True])], 3)
+
+    def test_parity_step_does_not_use_the_adopted_filters(self):
+        import inspect
+        src = inspect.getsource(cli.step_parity)
+        self.assertNotIn("adopted", src)
+        self.assertIn("adopted", inspect.getsource(cli.step_baseline))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

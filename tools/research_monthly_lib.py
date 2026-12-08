@@ -8,13 +8,17 @@ What lives here
   * the window split (OLD / REC / NEW), provisional-trade detection, drift
     verdict (pre-registered thresholds), gate context for the zero-trade case;
   * parity comparison of two trade sets (frozen-window reproduction);
-  * candidate status logic -- which can NEVER produce `adopted_by_owner`;
+  * candidate status logic -- which can NEVER produce an adopted status
+    (adopted_auto / adopted_by_owner are written only by `adopt_candidate`,
+    reached only through the explicit `adopt` subcommand);
   * refresh helpers: basis alignment of top-up bars, session sanity check,
     backup helper, inst-day check;
   * report rendering (all Chinese comes from config/research_report_text.json),
     month overwrite, history.json de-duplication, exit-code logic.
 
-The tool is REPORT-ONLY. Nothing in this file edits scanner/ or any rule.
+The tool is REPORT-ONLY. Nothing in this file edits scanner/ or any rule;
+`adopt_candidate` only records, in the queue file and history.json, that the
+monthly session (auto_adopt) or the owner put a candidate live.
 """
 import json
 import math
@@ -29,7 +33,9 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-STATUSES = ("watching", "rejected", "awaiting_owner", "adopted_by_owner")
+STATUSES = ("watching", "rejected", "awaiting_owner", "adopted_by_owner", "adopted_auto")
+ADOPTED_STATUSES = ("adopted_by_owner", "adopted_auto")
+ADOPT_BY = {"auto": "adopted_auto", "owner": "adopted_by_owner"}
 DIRECTIONS = ("up", "down")
 VERDICTS = ("no_new_trades", "sample_too_small", "ok", "alert")
 
@@ -37,11 +43,17 @@ EXIT_OK, EXIT_ERROR, EXIT_DATA_ALARM, EXIT_OWNER_ATTENTION = 0, 1, 2, 3
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _CAND_DIR = "archive/research/candidates/"
 
 
 class ConfigError(ValueError):
     """A config / candidate file that must not be run on."""
+
+
+class AdoptRefused(ConfigError):
+    """`adopt` was asked for something the queue / guard rails do not allow.
+    Nothing has been written when this is raised."""
 
 
 # ================================================================== json io
@@ -119,6 +131,8 @@ def validate_config(cfg):
     c = cfg.get("candidates") or {}
     need("candidates.min_post_trades", isinstance(c.get("min_post_trades"), int)
          and c["min_post_trades"] >= 1, "must be an int >= 1")
+    need("auto_adopt", "auto_adopt" not in cfg or isinstance(cfg["auto_adopt"], bool),
+         "must be true or false (absent = false)")
     url = cfg.get("live_record_url")
     need("live_record_url", url is None or (isinstance(url, str) and url.startswith("https://")),
          "must be an https:// URL (or absent)")
@@ -129,6 +143,11 @@ def validate_config(cfg):
     if errs:
         raise ConfigError("research_monthly.json invalid: " + "; ".join(errs))
     return cfg
+
+
+def is_auto_adopt(cfg):
+    """True only when config auto_adopt is literally true (absent = false)."""
+    return (cfg or {}).get("auto_adopt") is True
 
 
 def display_path(path, root=ROOT):
@@ -271,6 +290,12 @@ def validate_candidates(doc, today, root=ROOT):
             errs.append("%s: source (the BACKTEST_LOG section) is required" % tag)
         if "enabled" in e and not isinstance(e["enabled"], bool):
             errs.append("%s: enabled must be true/false" % tag)
+        if e.get("status") in ADOPTED_STATUSES:
+            if "adopted_date" in e and not is_iso_date(e["adopted_date"]):
+                errs.append("%s: adopted_date must be YYYY-MM-DD" % tag)
+            if "adopted_commit" in e and not (isinstance(e["adopted_commit"], str)
+                                              and _SHA_RE.match(e["adopted_commit"])):
+                errs.append("%s: adopted_commit must be 7-40 hex characters" % tag)
     if errs:
         raise ConfigError("research_candidates.json invalid: " + "; ".join(errs))
     return doc["candidates"]
@@ -524,8 +549,10 @@ def direction_agrees(view, expected):
 
 def decide_status(entry, gates_pass, view, min_post):
     """Status logic. Only a `watching` candidate is ever moved, and only to
-    `awaiting_owner`; `adopted_by_owner` is NEVER produced here -- the owner
-    sets it by hand. awaiting_owner needs ALL of:
+    `awaiting_owner` (internal name for "every go-live condition is met", also
+    under auto_adopt); adopted_auto / adopted_by_owner are NEVER produced here
+    -- only `adopt_candidate` (the `adopt` subcommand) writes them.
+    awaiting_owner needs ALL of:
       1. every harness gate passes on the full data,
       2. the post-registration window holds >= min_post BASELINE trades,
       3. that window agrees in direction with the registered hypothesis.
@@ -541,6 +568,115 @@ def decide_status(entry, gates_pass, view, min_post):
     if not direction_agrees(view, entry["expected_direction"]):
         return "watching", "post_direction_disagrees", post_n
     return "awaiting_owner", "all_conditions_met", post_n
+
+
+# ================================================================ adoption
+def adopted_entries(entries):
+    """Queue entries that are already part of the live rule."""
+    return [e for e in entries if e.get("status") in ADOPTED_STATUSES]
+
+
+def combine_masks(masks, n):
+    """AND of equally long boolean masks over n trades (no masks -> keep all).
+    The adopted filters are per-trade tests, so their order does not matter."""
+    out = np.ones(n, bool)
+    for m in masks:
+        m = np.asarray(m, bool)
+        if len(m) != n:
+            raise ConfigError("filter mask length %d != %d trades" % (len(m), n))
+        out &= m
+    return out
+
+
+def adopt_candidate(doc, cid, by, commit, date, today, auto_adopt,
+                    strategy_version=None):
+    """Record that candidate `cid` is now part of the live rule.
+
+    doc: the parsed candidate queue (modified in place ONLY on success);
+    by: 'auto' (monthly session, needs auto_adopt) or 'owner'.
+    Refuses (AdoptRefused, nothing changed) unless the entry's CURRENT status
+    in the queue is `awaiting_owner`. Returns the adoption record that goes
+    into history.json."""
+    if by not in ADOPT_BY:
+        raise AdoptRefused("--by must be auto or owner, not %r" % (by,))
+    if by == "auto" and not auto_adopt:
+        raise AdoptRefused("auto_adopt is false in the config: --by auto is not allowed "
+                           "(use --by owner, or set auto_adopt to true)")
+    if not isinstance(commit, str) or not _SHA_RE.match(commit):
+        raise AdoptRefused("--commit must be 7-40 hex characters (a git sha)")
+    if not is_iso_date(date):
+        raise AdoptRefused("--date must be YYYY-MM-DD")
+    if date > today:
+        raise AdoptRefused("--date %s is in the future (today %s)" % (date, today))
+    if strategy_version is not None and not str(strategy_version).strip():
+        raise AdoptRefused("--strategy-version must not be empty when given")
+    hits = [e for e in doc.get("candidates", []) if e.get("id") == cid]
+    if not hits:
+        raise AdoptRefused("no candidate with id %r in the queue" % (cid,))
+    e = hits[0]
+    if e.get("status") != "awaiting_owner":
+        raise AdoptRefused("candidate %s has status %r; only awaiting_owner (every "
+                           "go-live condition met, recorded by the monthly run) can be "
+                           "adopted" % (cid, e.get("status")))
+    e["status"] = ADOPT_BY[by]
+    e["adopted_date"] = date
+    e["adopted_commit"] = commit.lower()
+    if strategy_version is not None:
+        e["strategy_version"] = str(strategy_version).strip()
+    rec = dict(kind="adoption", month=date[:7], date=date, candidate=cid,
+               commit=commit.lower(), by=by)
+    if strategy_version is not None:
+        rec["strategy_version"] = str(strategy_version).strip()
+    return rec
+
+
+def auto_adopt_guard(history, month):
+    """Cheap checks of the guard rails for an AUTOMATIC adoption in `month`
+    (YYYY-MM); returns a list of refusal reasons (empty = allowed):
+    the month must have a recorded monthly run that did not end in the
+    parity / data alarm (exit 2), and no other automatic adoption may already
+    be recorded for that month (at most one per run)."""
+    runs = [h for h in history if h.get("kind") != "adoption" and h.get("month") == month]
+    why = []
+    if not runs:
+        why.append("no monthly run is recorded for %s in history.json (run "
+                   "`research_monthly.py all` first)" % month)
+    elif runs[-1].get("exit_code") == EXIT_DATA_ALARM or runs[-1].get("parity_ok") is False:
+        why.append("the %s run ended with the parity / data alarm (exit 2)" % month)
+    prior = [h for h in history if h.get("kind") == "adoption" and h.get("by") == "auto"
+             and h.get("month") == month]
+    if prior:
+        why.append("an automatic adoption (%s) is already recorded for %s: at most one "
+                   "per monthly run" % (prior[-1].get("candidate"), month))
+    return why
+
+
+def read_history(path):
+    if not os.path.exists(path):
+        return []
+    try:
+        hist = read_json(path)
+    except ValueError:
+        return []
+    return hist if isinstance(hist, list) else []
+
+
+def append_adoption(path, record):
+    """Add an adoption record to history.json (same candidate + commit
+    replaces itself, so a retry does not duplicate). Monthly run records are
+    untouched; adoption records are never removed by a monthly report."""
+    hist = [h for h in read_history(path)
+            if not (h.get("kind") == "adoption" and h.get("candidate") == record["candidate"]
+                    and h.get("commit") == record["commit"])]
+    hist.append(record)
+    hist.sort(key=_hist_key)
+    write_json(path, hist)
+    return hist
+
+
+def _hist_key(h):
+    return (h.get("month") or "", 1 if h.get("kind") == "adoption" else 0,
+            h.get("date") or "")
 
 
 # ================================================================= refresh
@@ -803,9 +939,11 @@ def render_report(state, text):
               data_end=state.get("data_end") or "-",
               freeze=state["freeze_date"])
 
+    auto = bool(state.get("auto_adopt"))
+    sfx = "_auto" if auto else ""
     L.append(T["title"].format(**fm))
     L.append("")
-    L.append(T["subtitle"].format(**fm))
+    L.append(T["subtitle" + sfx].format(**fm))
     L.append("")
 
     # ---------------------------------------------------------- conclusion
@@ -855,11 +993,15 @@ def render_report(state, text):
     # 3. owner action
     aw = [c for c in (cd.get("items") or []) if c.get("status") == "awaiting_owner"]
     if aw:
-        L.append("- " + T["concl_owner_waiting"].format(
+        L.append("- " + T["concl_owner_waiting" + sfx].format(
             ids=T["list_sep"].join(c["id"] for c in aw)))
     else:
-        L.append("- " + T["concl_owner_none"])
-    L.append("- " + T["concl_never_adopts"])
+        L.append("- " + T["concl_owner_none" + sfx])
+    done = [c for c in (cd.get("items") or []) if c.get("status") in ADOPTED_STATUSES]
+    if done:
+        L.append("- " + T["concl_adopted"].format(
+            items=T["list_sep"].join(_adopted_label(c, T) for c in done)))
+    L.append("- " + T["concl_never_adopts" + sfx])
     L.append("")
 
     # ------------------------------------------------------------- refresh
@@ -950,6 +1092,14 @@ def render_report(state, text):
         L.append(T["baseline_explain"].format(
             recent_from=state["recent_from"], freeze=fm["freeze"]))
         L.append("")
+        if bl.get("adopted"):
+            pre = bl.get("pre_adoption_n") or {}
+            L.append(T["baseline_adopted_note"].format(
+                ids=T["list_sep"].join(a["id"] for a in bl["adopted"]),
+                of=bl["adopted"][0].get("of", "-"), kept=bl["adopted"][0].get("kept", "-"),
+                old=pre.get("OLD", "-"), rec=pre.get("REC", "-"), new=pre.get("NEW", "-"),
+                frozen=_fmt(drift.get("frozen_win"))))
+            L.append("")
         L.append(_row(T["baseline_cols"]))
         L.append(_row(["---"] * len(T["baseline_cols"])))
         for w in ("OLD", "REC", "NEW"):
@@ -1026,40 +1176,56 @@ def render_report(state, text):
     if not items:
         L.append(T["cand_empty"])
     else:
-        L.append(T["cand_explain"].format(minpost=cd.get("min_post_trades")))
+        L.append(T["cand_explain" + sfx].format(minpost=cd.get("min_post_trades")))
         L.append("")
         L.append(_row(T["cand_cols"]))
         L.append(_row(["---"] * len(T["cand_cols"])))
         for c in items:
-            L.append(_row([c["id"], T["status_" + c["status"]],
+            stkey = "status_" + c["status"]
+            if auto and c["status"] == "awaiting_owner":
+                stkey += "_auto"
+            L.append(_row([c["id"], T[stkey],
                            c.get("registered", "-"), c.get("post_n", "-"),
                            c.get("gates", "-"), T.get("why_" + str(c.get("reason")),
                                                       str(c.get("reason", "-")))]))
+    done_items = [c for c in items if c.get("status") in ADOPTED_STATUSES]
+    if done_items:
+        L.append("")
+        L.append(T["h_adopted"])
+        L.append("")
+        for c in done_items:
+            L.append("- " + T["adopted_line"].format(
+                label=_adopted_label(c, T),
+                how=T["adopted_by_" + ("auto" if c["status"] == "adopted_auto" else "owner")]))
     L.append("")
 
     # ------------------------------------------------------------- not done
     L.append(T["h_notdone"])
     L.append("")
-    for k in T["notdone_items"]:
+    for k in T["notdone_items" + sfx]:
         L.append("- " + k)
     L.append("")
     return "\n".join(L)
 
 
+def _adopted_label(c, T):
+    """'id (date, commit sha[, version])' for an adopted candidate item."""
+    out = T["adopted_label"].format(id=c["id"], date=c.get("adopted_date") or "-",
+                                    commit=(c.get("adopted_commit") or "-")[:12])
+    if c.get("strategy_version"):
+        out += T["adopted_label_version"].format(version=c["strategy_version"])
+    return out
+
+
 def update_history(path, record):
-    """history.json: replace the record of the same month, never duplicate;
-    keep ascending month order. Returns the list written."""
-    hist = []
-    if os.path.exists(path):
-        try:
-            hist = read_json(path)
-        except ValueError:
-            hist = []
-        if not isinstance(hist, list):
-            hist = []
-    hist = [h for h in hist if h.get("month") != record["month"]]
+    """history.json: replace the monthly run record of the same month, never
+    duplicate; keep ascending month order. Adoption records (kind=adoption)
+    are kept as they are. Returns the list written."""
+    hist = read_history(path)
+    hist = [h for h in hist
+            if h.get("kind") == "adoption" or h.get("month") != record["month"]]
     hist.append(record)
-    hist.sort(key=lambda h: h["month"])
+    hist.sort(key=_hist_key)
     write_json(path, hist)
     return hist
 
@@ -1080,6 +1246,9 @@ def history_record(state, code):
     wins = {}
     for w, s in (bl.get("windows") or {}).items():
         wins[w] = {k: s.get(k) for k in ("n", "win", "mean", "slip_win", "slip_mean")}
+    extra = {}
+    if bl.get("adopted"):
+        extra["adopted_filters"] = [a["id"] for a in bl["adopted"]]
     return dict(
         month=state["month"], run_date=state["run_date"],
         data_end=state.get("data_end"),
@@ -1091,4 +1260,4 @@ def history_record(state, code):
         candidates={c["id"]: dict(status=c["status"], post_n=c.get("post_n"),
                                   reason=c.get("reason"))
                     for c in (cd.get("items") or [])},
-        exit_code=code)
+        exit_code=code, **extra)

@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "note": "Pre-registered thresholds of tools/research_monthly.py. Changing a number here changes what the monthly report flags; it never changes the trading rule.",
+  "auto_adopt": true,
+  "auto_adopt_note": "Owner decision 2026-12-08. true: a candidate that met every go-live condition (status awaiting_owner) is put live by the monthly scheduled Claude session, which records it with `research_monthly.py adopt`. false: report only, the owner decides. The tool itself never edits the rule either way. See docs under the research-automation guide.",
   "freeze_date": "2026-09-09",
   "pinned_baseline": {
     "REC": {

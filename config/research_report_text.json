@@ -1,6 +1,7 @@
 {
   "title": "# 研究自動化月報（{month}）",
   "subtitle": "產生日期 {run_date}；研究資料到 {data_end}；凍結日（上一次定稿的資料終點）{freeze}。這份報告只做檢查與記錄，不會改動任何規則。",
+  "subtitle_auto": "產生日期 {run_date}；研究資料到 {data_end}；凍結日（上一次定稿的資料終點）{freeze}。這份報告只做檢查與記錄；工具本身不會改動任何規則。符合上線條件的候選，依你 2026-12-08 的決定，由每月排程的 Claude 工作階段另行實作上線並事後回報。",
   "h_conclusion": "## 先看結論",
   "concl_data_ok": "資料健康：凍結窗口內的 {n} 筆舊交易，用新資料重算後與當初記錄完全相同（資料沒有被悄悄改掉）；研究資料已更新到 {data_end}。",
   "concl_data_parity_failed": "資料警報：重算的舊交易與當初記錄不一致（共 {n} 筆有差異）。本月不繼續做候選評估，請先查明資料來源。差異清單在第二節。",
@@ -18,6 +19,12 @@
   "concl_owner_waiting": "需要你決定：候選 {ids} 已通過事先訂好的全部條件，等你核准或否決。工具不會自己採用任何東西。",
   "concl_owner_none": "需要你決定的事：目前沒有。候選清單裡沒有等你核准的項目。",
   "concl_never_adopts": "提醒：這個工具永遠只出報告，不會修改線上規則、不會改掃描器程式；任何規則改動都要你親自核准。",
+  "concl_owner_waiting_auto": "已達上線條件：候選 {ids} 已通過事先訂好的全部條件（完整資料全部門檻含滑價壓力測試、同筆數隨機刪除對照與資金面門檻；登記日後樣本足夠；方向與登記時一致）。依你 2026-12-08 的決定，每月排程的工作階段會把它實作進線上規則並推上去，做完才回報；不需要你再核准。",
+  "concl_owner_none_auto": "候選上線：目前沒有已達上線條件的候選。",
+  "concl_adopted": "已上線的候選：{items}。",
+  "concl_never_adopts_auto": "提醒：這個工具本身只出報告，不會修改線上規則、不會改掃描器程式；自動上線是每月排程的 Claude 工作階段在上述條件下另外做的（程式修改由寫程式的子代理人完成、升級 STRATEGY_VERSION、全部測試通過、並確認線上實作與研究篩選選到同一批交易才推送）。要關掉：把 config/research_monthly.json 的 auto_adopt 改成 false。要撤銷某次上線：git revert 該 commit。",
+  "adopted_label": "{id}（{date} 上線，commit {commit}）",
+  "adopted_label_version": "，策略版本 {version}",
   "list_sep": "、",
   "reason_win_upper_below_frozen": "勝率的信賴上界低於凍結基準勝率",
   "reason_mean_below_threshold": "平均每筆報酬低於警示線",
@@ -57,6 +64,7 @@
   "h_baseline": "## 三、現行規則在三個窗口的成績",
   "baseline_none": "沒有執行。",
   "baseline_explain": "同一套現行出場規則、同一批「第一天上榜、上櫃、大盤順風、CORE+」的訊號。舊窗口 OLD：訊號日早於 {recent_from}；近期窗口 REC：{recent_from} 到凍結日 {freeze}；新窗口 NEW：凍結日之後。報酬已扣手續費與證交稅；「滑價後」是停損與鎖利單再多吃 0.5% 的壓力測試。",
+  "baseline_adopted_note": "注意：下表是「上線前釘住的基準樣本，再套上已上線候選（{ids}）的篩選條件」的成績，也就是現行線上規則的研究版本。上線前基準樣本共 {of} 筆，篩選後保留 {kept} 筆；篩選前各窗口筆數 OLD {old}、REC {rec}、NEW {new}。第二節的重現檢查仍然用「上線前」的完整基準樣本，因為它檢查的是資料有沒有被動過。警示線的凍結基準勝率仍是上線前釘住的 {frozen}%，不會因為上線而自動調高；要不要重新釘基準，是人工決定。",
   "baseline_cols": ["窗口", "筆數", "勝率 %", "平均每筆 %", "滑價後勝率 %", "滑價後平均每筆 %"],
   "window_OLD": "舊窗口 OLD",
   "window_REC": "近期窗口 REC",
@@ -84,11 +92,14 @@
   "h_candidates": "## 四、候選清單（事先登記）",
   "cand_empty": "候選清單目前沒有要評估的項目：回測紀錄裡沒有任何一條同時符合「明確寫過有希望、只是樣本不夠」與「歸檔腳本裡已有現成條件」，所以不替你發明新題目。清單裡只放了一個標明停用的格式範例。新增候選的方法見《研究自動化》文件。",
   "cand_explain": "每個候選要同時滿足三件事才會變成「等你決定」：(1) 用完整資料跑過全部採用門檻；(2) 登記日之後至少有 {minpost} 筆基準交易；(3) 登記日之後的方向和當初登記的一致。否則維持「觀察中」，並顯示登記日之後的筆數。",
+  "cand_explain_auto": "每個候選要同時滿足三件事才會變成「已達上線條件」：(1) 用完整資料跑過全部採用門檻；(2) 登記日之後至少有 {minpost} 筆基準交易；(3) 登記日之後的方向和當初登記的一致。達成之後由每月排程的工作階段上線；否則維持「觀察中」，並顯示登記日之後的筆數。已上線的候選不再當候選重測，之後的新候選是拿「上線後的規則」當基準來比。",
   "cand_cols": ["候選", "狀態", "登記日", "登記日後基準筆數", "全部門檻", "說明"],
   "status_watching": "觀察中",
   "status_rejected": "已否決",
   "status_awaiting_owner": "等你決定",
   "status_adopted_by_owner": "已由你採用",
+  "status_awaiting_owner_auto": "已達上線條件（待本月排程上線）",
+  "status_adopted_auto": "已自動上線",
   "why_not_watching": "不是觀察中，不跑",
   "why_disabled": "已停用（只是格式範例）",
   "why_gates_failed": "門檻沒過",
@@ -96,6 +107,12 @@
   "why_post_direction_disagrees": "登記日後方向不一致",
   "why_all_conditions_met": "三個條件都符合",
   "why_skipped_parity": "重現檢查未過，不評估",
+  "why_awaiting_adoption": "已達條件，尚未上線",
+  "why_adopted": "已上線，不再當候選重測",
+  "h_adopted": "**已上線的候選**",
+  "adopted_line": "{label}；{how}。撤銷：git revert 上面的 commit。",
+  "adopted_by_auto": "由每月排程自動上線",
+  "adopted_by_owner": "由你核准上線",
 
   "h_notdone": "## 五、這個工具沒有做的事",
   "notdone_items": [
@@ -105,5 +122,14 @@
     "沒有碰線上資料庫（price_volume、inst_trades、large_holder、taiex）。",
     "沒有 git push、沒有觸發雲端掃描。",
     "新窗口樣本很少時不做統計推論；把少數幾筆的好壞當結論，是這個專案以前付過學費的錯誤。"
+  ],
+  "notdone_items_auto": [
+    "這個工具本身沒有修改任何線上規則、掃描器程式、閘門、參數或手機 App。符合上線條件的候選，是每月排程的 Claude 工作階段另外實作、測試、推送的，並且只在條件全部成立時才做（見《研究自動化》文件的護欄）；沒做就是沒做。",
+    "沒有把任何候選寫成「已自動上線」或「已由你採用」：只有 adopt 子指令能寫，而它只在候選已經是「已達上線條件」時才肯寫。",
+    "沒有重新測試已經否決過的想法（要重測必須有新資料，不是同一批舊資料換個角度）。",
+    "沒有碰線上資料庫（price_volume、inst_trades、large_holder、taiex）。",
+    "這個工具沒有 git push、沒有觸發雲端掃描；排程工作階段上線時也不觸發雲端掃描，並且避開台灣時間 08:30 到 15:30 的交易日盤中時段。",
+    "新窗口樣本很少時不做統計推論；把少數幾筆的好壞當結論，是這個專案以前付過學費的錯誤。",
+    "要關掉自動上線：把 config/research_monthly.json 的 auto_adopt 改成 false（回到只出報告、由你決定）。要撤銷某次上線：git revert 該次的 commit，並把候選清單裡那一筆的狀態手動改回 awaiting_owner 或 rejected。"
   ]
 }

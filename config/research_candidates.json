@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Pre-registered candidate queue for tools/research_monthly.py (report-only). Only status=watching entries are run. The tool may move a watching entry to awaiting_owner; it never writes adopted_by_owner and never touches scanner/. Add an entry BEFORE looking at its numbers; registered must not be in the future. See the research-automation guide under docs/.",
+  "note": "Pre-registered candidate queue for tools/research_monthly.py. Only status=watching entries are run. The monthly run may move a watching entry to awaiting_owner (= every go-live condition met); it never writes an adopted status and never touches scanner/. Only the explicit `adopt` subcommand writes adopted_auto / adopted_by_owner (+ adopted_date, adopted_commit, strategy_version), and only for an awaiting_owner entry. Adopted entries are part of the live rule: they are not re-run, and their filters are applied to the baseline tables. Add an entry BEFORE looking at its numbers; registered must not be in the future. See the research-automation guide under docs/.",
   "candidates": [
     {
       "id": "example-str20-floor",
