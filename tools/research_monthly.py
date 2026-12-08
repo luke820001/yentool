@@ -22,7 +22,8 @@ history.json, and only for a candidate that is awaiting_owner. It reads the
 live databases not at all; it writes only: the three research DBs +
 data/research_taiex.csv (refresh, after a one-time backup), a dated cache
 directory outside git, docs/research_reports/<YYYY-MM>.md + history.json, the
-candidate queue (awaiting_owner / adopt) and nothing else.
+candidate queue (awaiting_owner / adopt), data/research_revenue.db (refresh:
+months not yet stored + the latest stored month again) and nothing else.
 
 Steps
   refresh     top the research DBs up to the latest completed session. APPEND
@@ -30,6 +31,8 @@ Steps
               frozen window); new bars are brought onto the stored price basis
               (a dividend/split after the last fetch re-bases yfinance's whole
               history). One-time backup first. Hole / phantom-session check.
+              Also the MOPS monthly-revenue store (needed by the revenue
+              candidate); a failure there is a report warning, not an error.
   build       r4_common.py build into a NEW dated cache dir.
   parity      frozen-window reproduction against the pinned cache.
   baseline    shipped rule on OLD / REC / NEW, drift verdict, live record.
@@ -79,6 +82,7 @@ DATA = os.path.join(ROOT, "data")
 PRICES_DB = os.path.join(DATA, "research_prices.db")
 INST_DB = {"OTC": os.path.join(DATA, "research_inst_otc.db"),
            "TSE": os.path.join(DATA, "research_inst_tse.db")}
+REVENUE_DB = os.path.join(DATA, "research_revenue.db")
 TAIEX_CSV = os.path.join(DATA, "research_taiex.csv")
 NAMES_JSON = os.path.join(DATA, "stock_names.json")
 RESEARCH_DIR = os.path.join(ROOT, "archive", "research")
@@ -447,6 +451,41 @@ def topup_inst(ctx, rec, old_end, new_end):
                         problems=chk["problems"][:20])
 
 
+def topup_revenue(ctx, state):
+    """Bring data/research_revenue.db (MOPS monthly revenue, used by the
+    round-7 revenue candidate) up to the latest published month: only months
+    not yet stored plus the latest stored month again (~4 requests a month).
+    Skipped under --no-refresh / --offline / --dry-run. A failure never stops
+    the run and is never silent: it becomes a warning in the state (and so in
+    the report), not an error. Returns the record kept in state['refresh']."""
+    a = ctx.args
+    if getattr(a, "no_refresh", False) or getattr(a, "offline", False):
+        return dict(status="skipped")
+    if getattr(a, "dry_run", False):
+        say("revenue: dry run, not fetched")
+        return dict(status="skipped")
+    from ingestion import revenue_history as rh
+    try:
+        rec = rh.refresh(REVENUE_DB, rh.previous_month(ctx.today), sleep=3.0, log=say)
+    except Exception as exc:
+        rec = dict(status="failed", why="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+        traceback.print_exc()
+    warns = [w for w in state.get("warnings", []) if not w.startswith("revenue:")]
+    if rec["status"] == "missing":
+        warns.append("revenue: no research revenue store (tools/backfill_revenue_history.py)")
+    elif rec["status"] == "failed":
+        warns.append("revenue: refresh failed (%s)" % rec["why"])
+    elif rec["status"] == "partial":
+        bad = rec.get("failed", []) + rec.get("kept", [])
+        warns.append("revenue: %d page(s) not refreshed: %s" % (len(bad), "; ".join(bad[:6])))
+    if warns:
+        state["warnings"] = warns
+    else:
+        state.pop("warnings", None)
+    say("revenue: %s" % rec["status"])
+    return rec
+
+
 def step_refresh(ctx, state):
     cfg = ctx.cfg["refresh"]
     old_end = db_data_end(PRICES_DB)
@@ -465,6 +504,7 @@ def step_refresh(ctx, state):
         return
     if keep_prev and target <= old_end:
         say("refresh: data already at %s; keeping the earlier refresh record" % old_end)
+        prev["revenue"] = topup_revenue(ctx, state)
         return
     state["refresh"] = rec
     files = [PRICES_DB, INST_DB["OTC"], INST_DB["TSE"], TAIEX_CSV]
@@ -513,6 +553,7 @@ def step_refresh(ctx, state):
         state["errors"].append("refresh: " + rec["why"])
         say("refresh FAILED: " + rec["why"])
         traceback.print_exc()
+    rec["revenue"] = topup_revenue(ctx, state)
     ctx.reset_cache()
 
 
@@ -844,16 +885,39 @@ def step_baseline(ctx, state):
 
 
 # ============================================================ candidates
-def _load_candidate_fn(entry):
+def _load_candidate_module(entry):
     path = os.path.join(ROOT, entry["module"])
     spec = importlib.util.spec_from_file_location("cand_" + entry["id"].replace("-", "_"), path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    fn = getattr(mod, entry["function"], None)
+    return mod
+
+
+def _load_candidate_fn(entry):
+    fn = getattr(_load_candidate_module(entry), entry["function"], None)
     if not callable(fn):
         raise lib.ConfigError("%s: %s has no callable %s" % (entry["id"], entry["module"],
                                                             entry["function"]))
     return fn
+
+
+def _candidate_coverage(entry, ts, d0):
+    """Optional module function coverage(ts, df) -> bool array (True = the
+    feature the candidate needs exists for that trade). Returns None when the
+    module has none (the report then shows nothing extra); a failure is
+    recorded, not raised, so the gate run still completes."""
+    fn = getattr(_load_candidate_module(entry), "coverage", None)
+    if not callable(fn):
+        return None
+    try:
+        cv = np.asarray(fn(ts, d0), bool)
+        if len(cv) != len(d0):
+            raise ValueError("coverage length %d != %d trades" % (len(cv), len(d0)))
+    except Exception as exc:
+        return dict(error="%s: %s" % (type(exc).__name__, str(exc)[:160]))
+    post = np.asarray([s > entry["registered"] for s in d0["sig"]], bool)
+    return dict(total=int(len(cv)), missing=int((~cv).sum()),
+                post_n=int(post.sum()), post_missing=int((post & ~cv).sum()))
 
 
 def _gates_text(res):
@@ -906,6 +970,10 @@ def step_candidates(ctx, state):
         status, reason, post_n = lib.decide_status(e, bool(res["candidate"]), view, min_post)
         results[e["id"]] = dict(status=status, reason=reason, post_n=post_n,
                                 gates=_gates_text(res), view=view, kept=int(keep.sum()))
+        cov = _candidate_coverage(e, ts_ok, d0)
+        if cov is not None:
+            results[e["id"]]["coverage"] = cov
+            say("  feature coverage: %s" % cov)
         say("  -> %s (%s); gates %s; post-registration baseline n=%d, kept n=%d"
             % (status, reason, results[e["id"]]["gates"], post_n, view["kept"]["n"]))
     transitions = []
@@ -932,9 +1000,12 @@ def step_candidates(ctx, state):
             out["items"].append(dict(id=e["id"], status=e["status"], registered=e["registered"],
                                      post_n="-", gates="-", reason=reason))
             continue
-        out["items"].append(dict(id=e["id"], status=r["status"], registered=e["registered"],
-                                 post_n=r["post_n"], gates=r["gates"], reason=r["reason"],
-                                 post=r["view"]))
+        item = dict(id=e["id"], status=r["status"], registered=e["registered"],
+                    post_n=r["post_n"], gates=r["gates"], reason=r["reason"],
+                    post=r["view"])
+        if r.get("coverage") is not None:
+            item["coverage"] = r["coverage"]
+        out["items"].append(item)
         if r["status"] != e["status"]:
             transitions.append((e["id"], r["status"]))
     if transitions:

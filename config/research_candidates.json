@@ -13,6 +13,28 @@
       "enabled": false,
       "source": "BACKTEST_LOG N.2 (rejected on the 556 trades; example of the file format, not a real candidate)",
       "example": true
+    },
+    {
+      "id": "r7-for20-high",
+      "registered": "2026-12-08",
+      "hypothesis": "Take the signal only when the foreign-investor net buy over sessions t-20..t-1, divided by the volume of the same sessions, is above +1.61% (the top tercile of the round-7 discovery sample; exact cut pinned in the module): sustained foreign accumulation before the launch day. A post-hoc lead, never tested on the 556 baseline trades.",
+      "module": "archive/research/candidates/r7_for20_high.py",
+      "function": "keep_mask",
+      "expected_direction": "up",
+      "status": "watching",
+      "enabled": true,
+      "source": "BACKTEST_LOG Q.4 (post-hoc lead on the discovery sample; never tested on the 556); pre-registered in Q.6"
+    },
+    {
+      "id": "r7-yoy-nonneg",
+      "registered": "2026-12-08",
+      "hypothesis": "Drop the signal when the latest monthly revenue public at the signal day has a year-on-year change below zero, take everything else (a missing figure is taken): shrinking revenue as a quality filter. A post-hoc lead, never tested on the 556 baseline trades.",
+      "module": "archive/research/candidates/r7_yoy_nonneg.py",
+      "function": "keep_mask",
+      "expected_direction": "up",
+      "status": "watching",
+      "enabled": true,
+      "source": "BACKTEST_LOG Q.4 (post-hoc lead on the discovery sample; never tested on the 556); pre-registered in Q.6"
     }
   ]
 }

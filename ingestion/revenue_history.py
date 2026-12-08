@@ -94,13 +94,23 @@ def _open(db_path):
     return conn
 
 
-def backfill(db_path, months, sleep=3.0, retry_failed=False, log=print):
+def backfill(db_path, months, sleep=3.0, retry_failed=False, log=print, refetch=()):
     """months: list of (year, month). Fetches both boards, both suffixes,
-    oldest first. Resumable; spaced `sleep` seconds apart."""
+    oldest first. Resumable; spaced `sleep` seconds apart.
+
+    refetch: months (year, month) whose pages are fetched again even when
+    already stored (the latest stored month is revised after it first
+    appears). A re-fetch that fails or comes back with NO rows for a page that
+    already has rows keeps the stored rows (a block or error page must not
+    erase a month). Returns dict(fetched=<pages>, failed=[(board, ym, suffix)],
+    kept=[(board, ym, suffix)]); older callers ignore it."""
     conn = _open(db_path)
     conn.execute("PRAGMA synchronous=NORMAL")
+    again = {"%04d-%02d" % (y, m) for (y, m) in refetch}
     have = {(b, ym, s) for b, ym, s, n in conn.execute(
-        "SELECT board, ym, suffix, rows FROM fetched") if n >= 0 or not retry_failed}
+        "SELECT board, ym, suffix, rows FROM fetched")
+        if (n >= 0 or not retry_failed) and ym not in again}
+    summary = dict(fetched=0, failed=[], kept=[])
     todo = [(b, y, m, s) for (y, m) in months for b in ("TSE", "OTC") for s in (0, 1)
             if (b, "%04d-%02d" % (y, m), s) not in have]
     log("{} page(s) to fetch ({} already stored)".format(len(todo), len(have)))
@@ -109,11 +119,20 @@ def backfill(db_path, months, sleep=3.0, retry_failed=False, log=print):
         for i, (b, y, m, s) in enumerate(todo, 1):
             ym = "%04d-%02d" % (y, m)
             html = fetch_page(b, y, m, s)
-            if html is None:
+            old_n = conn.execute("SELECT COUNT(*) FROM revenue WHERE board=? AND ym=? AND suffix=?",
+                                 (b, ym, s)).fetchone()[0]
+            rows = [] if html is None else parse_page(html)
+            if html is None and old_n:      # failed re-fetch: the stored page stays as it was
+                summary["kept"].append((b, ym, s))
+                n = old_n
+            elif html is None:
                 conn.execute("INSERT OR REPLACE INTO fetched VALUES (?,?,?,?)", (b, ym, s, -1))
                 n = -1
+                summary["failed"].append((b, ym, s))
+            elif not rows and old_n:
+                summary["kept"].append((b, ym, s))
+                n = old_n
             else:
-                rows = parse_page(html)
                 conn.execute("DELETE FROM revenue WHERE board=? AND ym=? AND suffix=?", (b, ym, s))
                 conn.executemany(
                     "INSERT OR REPLACE INTO revenue VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -122,6 +141,7 @@ def backfill(db_path, months, sleep=3.0, retry_failed=False, log=print):
                      for r in rows])
                 conn.execute("INSERT OR REPLACE INTO fetched VALUES (?,?,?,?)", (b, ym, s, len(rows)))
                 n = len(rows)
+            summary["fetched"] += 1
             conn.commit()
             if i % 10 == 0 or i == len(todo):
                 log("{}/{} {} {} _{} rows={} ({:.0f}s)".format(i, len(todo), b, ym, s, n,
@@ -129,3 +149,68 @@ def backfill(db_path, months, sleep=3.0, retry_failed=False, log=print):
             time.sleep(sleep)
     finally:
         conn.close()
+    return summary
+
+
+def month_range(a, b):
+    """[(year, month)] from (year, month) a to b inclusive."""
+    out, (y, m) = [], a
+    while (y, m) <= b:
+        out.append((y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def previous_month(date_str):
+    """'YYYY-MM-DD' -> (year, month) of the calendar month before it."""
+    y, m = int(date_str[:4]), int(date_str[5:7])
+    return (y - 1, 12) if m == 1 else (y, m - 1)
+
+
+def refresh(db_path, target, sleep=3.0, log=print):
+    """Bring the research revenue store up to month `target` (year, month),
+    the latest month whose pages can exist. Fetches only what is needed: the
+    latest stored month again (it is revised after it first appears), every
+    month after it up to `target`, and any month that still has a failed
+    page. Needs an existing store (the 2018-01 backfill is
+    tools/backfill_revenue_history.py); never creates one.
+
+    Returns a dict: status ok | partial | missing; latest_before; target;
+    months; fetched (pages); failed ('board ym _suffix', nothing stored);
+    kept (a re-fetch failed or came back empty: the stored page stays);
+    empty (pages of the target month with no rows: MOPS has not published
+    that month yet, normal early in a month)."""
+    import os
+    rec = dict(status="missing", latest_before=None, target="%04d-%02d" % target, months=[],
+               fetched=0, failed=[], kept=[], empty=[])
+    if not os.path.exists(str(db_path)):
+        return rec
+    conn = _open(db_path)
+    try:
+        row = conn.execute("SELECT MAX(ym) FROM fetched WHERE rows > 0").fetchone()
+        bad_months = [r[0] for r in conn.execute("SELECT DISTINCT ym FROM fetched WHERE rows < 0")]
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        return rec
+    latest = (int(row[0][:4]), int(row[0][5:7]))
+    rec["latest_before"] = row[0]
+    months = set(month_range(latest, max(latest, target)))
+    months |= {(int(m[:4]), int(m[5:7])) for m in bad_months}
+    months = sorted(months)
+    rec["months"] = ["%04d-%02d" % ym for ym in months]
+    log("revenue: latest stored %s, target %s -> %d month(s) %s"
+        % (row[0], rec["target"], len(months), rec["months"]))
+    summ = backfill(db_path, months, sleep=sleep, retry_failed=True, log=log,
+                    refetch=[ym for ym in months if ym >= latest])
+    rec["fetched"] = summ["fetched"]
+    rec["failed"] = ["%s %s _%d" % t for t in summ["failed"]]
+    rec["kept"] = ["%s %s _%d" % t for t in summ["kept"]]
+    conn = _open(db_path)
+    try:
+        rec["empty"] = ["%s %s _%d" % (b, ym, s) for b, ym, s in conn.execute(
+            "SELECT board, ym, suffix FROM fetched WHERE ym = ? AND rows = 0", (rec["target"],))]
+    finally:
+        conn.close()
+    rec["status"] = "partial" if (rec["failed"] or rec["kept"]) else "ok"
+    return rec

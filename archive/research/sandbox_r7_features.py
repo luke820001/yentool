@@ -68,9 +68,10 @@ def _ro(path):
 
 
 # ============================================================== loaders
-def load_series(sids, cal):
+def load_series(sids, cal, margin=True):
     """dict name -> {sid: float array aligned to cal} for volume, inst nets,
-    margin balances."""
+    margin balances. margin=False skips the margin DBs and leaves the two
+    margin series empty (callers that need flows only)."""
     sidset = set(sids)
     ci = {d: i for i, d in enumerate(cal)}
     n = len(cal)
@@ -102,6 +103,9 @@ def load_series(sids, cal):
     inst["date"] = inst["date"].astype(str).str.slice(0, 10)
     inst = inst[inst["stock_id"].isin(sidset)].drop_duplicates(["stock_id", "date"]).reset_index(drop=True)
     S.update(pack(inst, ["Foreign_Net", "Trust_Net", "Dealer_Net"]))
+    if not margin:
+        S.update(fin_bal={}, sht_bal={})
+        return S
     parts = []
     for b in ("otc", "tse"):
         con = _ro(os.path.join("data", "research_margin_%s.db" % b))
@@ -269,6 +273,52 @@ def announcement_features(sid, ci, cal, ANN, OKD):
     out["ann_ge2"] = float(len(seen) >= 2)
     out["annpre_any"] = float(n_pre >= 1)
     return out
+
+
+# ===================================================== arbitrary (sid, sig)
+_PAIR_CACHE = {}
+CHIP_COLS = ("for5", "for20", "tru5", "tru20", "dlr5", "dlr20", "tru_streak", "tru_first",
+             "tru_share20", "mrg5", "mrg20", "mrg_vol", "sht_ratio", "sht_ratio_chg5")
+
+
+def features_for_pairs(pairs, S=None, REV=None, cal=None):
+    """Chip + revenue features for an arbitrary list of (stock id, signal day)
+    pairs, using exactly chip_features() and revenue_features() above (the
+    pre-registered section Q.0 definitions; nothing is re-implemented).
+    Margin and announcement features are not computed here (the two section Q
+    candidates registered on 2026-12-08 need only for20 and yoy_cls).
+
+    Returns a DataFrame (one row per pair, in order) with sid, sig and every
+    chip_features / revenue_features column. A signal day that is not a
+    research session gets all-missing chip columns. S / REV / cal can be
+    injected (tests); when they are not, they come from the research DBs and
+    the result of the last call is memoised for the process."""
+    pairs = [(str(a), str(b)) for a, b in pairs]
+    inject = S is not None or REV is not None or cal is not None
+    key = tuple(pairs)
+    if not inject and key in _PAIR_CACHE:
+        return _PAIR_CACHE[key].copy()
+    if cal is None:
+        cal = r4.trade_calendar()
+    cidx = {d: i for i, d in enumerate(cal)}
+    if S is None:
+        S = load_series(sorted({a for a, _ in pairs}), cal, margin=False)
+    if REV is None:
+        REV = load_revenue()
+    rows = []
+    for sid, sig in pairs:
+        r = dict(sid=sid, sig=sig)
+        if sig in cidx:
+            r.update(chip_features(sid, cidx[sig], S))
+        else:
+            r.update({k: np.nan for k in CHIP_COLS})
+        r.update(revenue_features(sid, sig, cal, REV))
+        rows.append(r)
+    F = pd.DataFrame(rows)
+    if not inject:
+        _PAIR_CACHE.clear()
+        _PAIR_CACHE[key] = F.copy()
+    return F
 
 
 # ================================================================ build

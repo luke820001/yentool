@@ -253,7 +253,7 @@ class TestCandidates(unittest.TestCase):
 
     def test_shipped_queue_is_valid(self):
         doc = lib.read_json(str(ROOT / "config" / "research_candidates.json"))
-        lib.validate_candidates(doc, "2026-12-07", str(ROOT))
+        lib.validate_candidates(doc, "2026-12-08", str(ROOT))
         for e in doc["candidates"]:
             self.assertNotEqual(e["status"], "adopted_by_owner")
             if e.get("example"):
@@ -1089,9 +1089,11 @@ class TestConfigFiles(unittest.TestCase):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             fn = getattr(mod, e["function"])
-            mask = fn([{"str20": 0.05}, {"str20": 0.0}, {"str20": None},
-                       {"str20": float("nan")}, {}], None)
-            self.assertEqual(list(mask), [True, False, False, False, False])
+            self.assertTrue(callable(fn), e["id"])
+            if e.get("example"):        # only the format example is runnable on toy dicts
+                mask = fn([{"str20": 0.05}, {"str20": 0.0}, {"str20": None},
+                           {"str20": float("nan")}, {}], None)
+                self.assertEqual(list(mask), [True, False, False, False, False])
 
 
 # ------------------------------------------------------- auto adoption

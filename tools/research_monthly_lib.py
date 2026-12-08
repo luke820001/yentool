@@ -176,6 +176,14 @@ def safe_rel(text):
     return s
 
 
+def scrub(text):
+    """Free text (an exception message) for the report: any absolute Windows
+    path inside it collapses to its file name."""
+    return re.sub(r"[A-Za-z]:[\\/][^\s;)'\"]*",
+                  lambda m: m.group(0).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
+                  str(text))
+
+
 def parse_live_record(doc, data_end, source):
     """meta.live_record of a scan_result.json document -> the dict the report
     prints, or None when the document carries no live record."""
@@ -990,6 +998,8 @@ def render_report(state, text):
             n=n_new, win=_fmt(drift.get("win")), mean=_fmt(drift.get("mean"), 2, True)))
     else:
         L.append("- " + T["concl_rule_unknown"])
+    for w in state.get("warnings") or []:
+        L.append("- " + T["concl_warning"].format(what=scrub(w)))
     # 3. owner action
     aw = [c for c in (cd.get("items") or []) if c.get("status") == "awaiting_owner"]
     if aw:
@@ -1042,6 +1052,15 @@ def render_report(state, text):
         if ref.get("backup"):
             L.append("- " + T["backup_" + ref["backup"]["status"]].format(
                 dest=safe_rel(ref["backup"].get("dest", "-")), mb=ref["backup"].get("mb", 0)))
+        rv = ref.get("revenue")
+        if rv and rv.get("status") != "skipped":
+            L.append("- " + T["revenue_" + rv["status"]].format(
+                latest=rv.get("latest_before") or "-", target=rv.get("target") or "-",
+                pages=rv.get("fetched", 0), failed=len(rv.get("failed", [])),
+                kept=len(rv.get("kept", [])), why=scrub(rv.get("why", "-"))))
+            if rv.get("empty"):
+                L.append("  - " + T["revenue_empty"].format(pages=len(rv["empty"]),
+                                                            target=rv.get("target") or "-"))
     else:
         L.append(T["data_none"])
     L.append("")
@@ -1188,6 +1207,23 @@ def render_report(state, text):
                            c.get("registered", "-"), c.get("post_n", "-"),
                            c.get("gates", "-"), T.get("why_" + str(c.get("reason")),
                                                       str(c.get("reason", "-")))]))
+    cov_items = [c for c in items if c.get("coverage")]
+    if cov_items:
+        L.append("")
+        L.append("**" + T["h_coverage"] + "**")
+        L.append("")
+        L.append(T["coverage_explain"])
+        L.append("")
+        L.append(_row(T["coverage_cols"]))
+        L.append(_row(["---"] * len(T["coverage_cols"])))
+        for c in cov_items:
+            cv = c["coverage"]
+            if cv.get("error"):
+                L.append(_row([c["id"], T["coverage_error"].format(why=scrub(cv["error"])),
+                               "-", "-", "-"]))
+            else:
+                L.append(_row([c["id"], cv.get("total", "-"), cv.get("missing", "-"),
+                               cv.get("post_n", "-"), cv.get("post_missing", "-")]))
     done_items = [c for c in items if c.get("status") in ADOPTED_STATUSES]
     if done_items:
         L.append("")
@@ -1258,6 +1294,9 @@ def history_record(state, code):
         drift=(bl.get("drift") or {}).get("verdict"),
         alerts=alerts,
         candidates={c["id"]: dict(status=c["status"], post_n=c.get("post_n"),
-                                  reason=c.get("reason"))
+                                  reason=c.get("reason"),
+                                  **({"post_missing": c["coverage"].get("post_missing")}
+                                     if c.get("coverage") and "post_missing" in c["coverage"]
+                                     else {}))
                     for c in (cd.get("items") or [])},
         exit_code=code, **extra)
