@@ -105,6 +105,9 @@ def backfill(db_path, dates, sleep=3.2, retry_failed=False, newest_first=True, l
     fails = 0
     try:
         for i, iso in enumerate(todo, 1):
+            if conn.execute("SELECT 1 FROM fetched WHERE date = ? AND rows >= 0",
+                            (iso,)).fetchone():
+                continue            # another run (the other end of the range) did it
             status, rows = fetch_day(iso)
             if status == "fail":
                 conn.execute("INSERT OR REPLACE INTO fetched VALUES (?,?)", (iso, -1))

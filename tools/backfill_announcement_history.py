@@ -2,7 +2,7 @@
 Backfill whole-market material announcements (MOPS, one request per day) into
 a research store, NEWEST FIRST. ASCII only. RESEARCH ONLY (round 7).
 
-    python tools/backfill_announcement_history.py 2018-03-01 2026-12-07 [--retry] [--sleep 3.2]
+    python tools/backfill_announcement_history.py 2018-03-01 2026-12-07 [--retry] [--sleep 3.2] [--oldest-first]
 
 Trading days come from data/research_prices.db. Writes
 data/research_announcements.db. Resumable; one request every >= 3 seconds;
@@ -38,7 +38,7 @@ def main():
     days = trading_days(start, end)
     print("{} trading days {}..{}".format(len(days), start, end))
     backfill(os.path.join("data", "research_announcements.db"), days, sleep=sleep,
-             retry_failed="--retry" in sys.argv)
+             retry_failed="--retry" in sys.argv, newest_first="--oldest-first" not in sys.argv)
 
 
 if __name__ == "__main__":
