@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 
 import sandbox_r8_crash as cr  # noqa: E402
+import sandbox_r8_crash_etf as ce  # noqa: E402
 
 
 def series(n):
@@ -110,6 +111,34 @@ class RandomPlacement(unittest.TestCase):
             d = cr.random_dates(rng, 0, 1000, 9, 40)
             self.assertEqual(len(d), 9)
             self.assertTrue((np.diff(d) >= 40).all())
+
+
+class EtfVehicle(unittest.TestCase):
+    """Post-hoc R.3.5: the vehicle is swapped by patching the tax constant and
+    the arrays; a single-column ETF sleeve must price like the one-name basket."""
+
+    def test_one_column_etf_sleeve_uses_the_etf_costs(self):
+        O = np.array([[10.0], [10.0], [10.0]])
+        C = np.array([[10.0], [11.0], [12.0]])
+        old = cr.SLEEVE_TAX
+        cr.SLEEVE_TAX = ce.ETF_TAX
+        try:
+            ratio, names = cr.sleeve_ratio(O, C, 0, 2, False)
+        finally:
+            cr.SLEEVE_TAX = old
+        self.assertEqual(names, 1)
+        want = 1.2 * (1 - cr.b.FEE - ce.ETF_TAX) / (1 + cr.b.FEE)
+        self.assertAlmostEqual(float(ratio[-1]), want, places=12)
+        self.assertEqual(cr.SLEEVE_TAX, old)
+
+    def test_gross_basket_is_the_equal_weight_mean_return(self):
+        O = np.array([[10.0, 20.0], [10.0, 20.0]])
+        C = np.array([[10.0, 20.0], [12.0, 18.0]])
+        self.assertAlmostEqual(ce._gross_basket(O, C, 0, 1), (0.2 - 0.1) / 2, places=12)
+
+    def test_tuning_dates_are_the_documented_ones(self):
+        self.assertEqual(ce.TUNING_DATE, "2026-07-18")
+        self.assertEqual(ce.PROMPTING, "2026-07-17")
 
 
 if __name__ == "__main__":
