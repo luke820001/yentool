@@ -459,3 +459,142 @@ svg.eq .eq-zero { stroke: var(--line); stroke-width: 1; stroke-dasharray: 4 3; v
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* --- 2026-12-09 reorganisation ---------------------------------------------
+   Rules: the thing to do first, numbers before words, one idea per card, every
+   long explanation inside a collapsed <details>. Muted 12-13px labels, 18-22px
+   key numbers. Colour keeps its old meaning (.pos green / .neg red by the
+   app's existing convention); nothing here recolours profit and loss. */
+
+/* safe-area insets on the left and right too (landscape / notch) */
+#topbar { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+.page { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); min-width: 0; }
+html, body { overflow-x: hidden; }
+.page > *, .card > *, .sec > * { min-width: 0; }
+
+/* generic fold: a <details> with a thumb-sized summary */
+details.fold > summary {
+  cursor: pointer; min-height: var(--tap); display: flex; align-items: center;
+  gap: 8px; font-size: 13px; font-weight: 600; color: var(--accent);
+  list-style: none;
+}
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::after { content: "▾"; margin-left: auto; color: var(--dim); }
+details.fold[open] > summary::after { content: "▴"; }
+details.fold.more { border-top: 1px solid var(--line); }
+details.fold.more > :not(summary) { margin-bottom: 10px; }
+details.fold.more > :not(summary) + :not(summary) { margin-top: 8px; }
+details.fold.grp2 { background: var(--surface); border-radius: 10px; padding: 0 12px; }
+details.fold.grp2 > summary { font-size: 14px; color: var(--fg); }
+details.fold.grp2 > .sec { margin-bottom: 14px; }
+details.more { border-top: 1px solid var(--line); }
+details.more > summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; font-size: 13px; font-weight: 600; color: var(--accent); }
+details.more > .plan { margin-bottom: 8px; white-space: pre-line; }
+
+/* header: every notice folds into one chip */
+#topbar .notices { max-height: none; overflow: visible; }
+details.fold.alerts { margin-top: 6px; border-radius: 8px; padding: 0 10px; background: var(--surface); }
+details.fold.alerts > summary { min-height: 36px; font-size: 12.5px; color: var(--dim); }
+details.fold.alerts.err { border: 1px solid var(--red); background: rgba(229,115,115,0.18); }
+details.fold.alerts.err > summary { color: var(--red-t); }
+details.fold.alerts.warn { background: rgba(255,138,61,0.16); }
+details.fold.alerts.warn > summary { color: var(--orange); }
+.alerts-body { max-height: 40vh; overflow-y: auto; padding-bottom: 8px; overscroll-behavior: contain; }
+.alerts-body .notice:first-child { margin-top: 0; }
+
+/* overview: one status line */
+details.fold.statusline { background: var(--surface); border-radius: 10px; padding: 0 12px; }
+details.fold.statusline > summary { font-size: 12.5px; color: var(--dim); }
+details.fold.statusline > summary > span:first-child { color: var(--fg); font-weight: 700; }
+details.fold.statusline .asof-block { background: transparent; padding: 0 0 10px; }
+.pill {
+  font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 9px;
+  background: var(--surface2); color: var(--dim);
+}
+.pill.ok { background: rgba(76,175,80,0.16); color: var(--green-t); }
+.pill.warn { background: rgba(255,138,61,0.2); color: var(--orange); }
+.pill.off { background: rgba(229,115,115,0.2); color: var(--red-t); }
+
+/* to-do rows */
+.todo-rows { display: flex; flex-direction: column; gap: 6px; }
+.todo-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: var(--tap); padding: 8px 12px; text-align: left;
+  background: var(--surface); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 10px;
+  font-size: 14px; font-weight: 700;
+}
+.todo-row .go { font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.todo-row.alert { border-color: var(--orange); color: var(--orange); }
+.todo-row:active { background: var(--line); }
+
+/* capital card */
+.card.cap { border-left-color: var(--accent); gap: 6px; }
+.card.cap.unset { border-left-color: var(--gold); background: rgba(255,215,64,0.08); }
+.big-l { font-size: 12.5px; color: var(--dim); }
+.big-n { font-size: 24px; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
+.cap-bar { height: 10px; border-radius: 6px; background: rgba(76,175,80,0.35); overflow: hidden; margin-top: 4px; }
+.cap-bar .inv { display: block; height: 100%; background: var(--accent); }
+.cap-bar.over { background: rgba(229,115,115,0.4); }
+.cap-bar.over .inv { background: var(--red); }
+.cap-legend { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--dim); }
+
+/* P&L card */
+.card.pnl { gap: 8px; }
+.total .t-v { word-break: normal; overflow-wrap: anywhere; }
+.total.big .t-v { font-size: 20px; }
+.card.pnl .total:first-child { grid-column: auto; }
+.card.pnl .total { background: var(--surface2); }
+.card.pnl .total:first-child .t-v { font-size: 17px; }
+.card.pnl .total.big .t-v, .card.pnl .totals.head .total:first-child .t-v { font-size: 20px; }
+
+/* three key numbers on a card face */
+.keys { display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 6px 10px; }
+.keys .kv-v { font-size: 16px; overflow-wrap: anywhere; word-break: normal; }
+.keys .kv-l { font-size: 11.5px; }
+.keys .kv-s { font-size: 10.5px; }
+
+/* the suggested size on a buyable card */
+.suggest {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px;
+  background: rgba(255,215,64,0.12); border-radius: 8px; padding: 8px 10px;
+}
+.suggest .sg-n { font-size: 17px; font-weight: 800; color: var(--gold); }
+.suggest .sg-s { font-size: 12.5px; color: var(--dim); }
+.suggest.none { background: var(--surface2); color: var(--dim); font-size: 13px; justify-content: space-between; }
+.suggest.none .btn { flex: 0 0 auto; }
+
+/* picks: board filter, search and sort on one row */
+.ctrl-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ctrl-row .chips { flex: 0 0 auto; gap: 3px; }
+.ctrl-row .chip { padding: 0 9px; min-height: var(--tap); min-width: 40px; font-size: 12.5px; border-radius: 10px; }
+.ctrl-row .search { flex: 1 1 0; min-width: 0; width: auto; min-height: var(--tap); padding: 0 10px; font-size: 14px; }
+.ctrl-row .sort { flex: 0 1 92px; min-width: 0; width: 92px; min-height: var(--tap); font-size: 11.5px; padding: 0 4px; text-overflow: ellipsis; }
+.funnel .count { color: var(--dim); font-weight: 400; }
+
+/* positions: the short backup line */
+.warnline {
+  font-size: 12.5px; color: var(--orange); background: rgba(255,138,61,0.12);
+  border-radius: 8px; padding: 4px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px;
+}
+.linkbtn {
+  min-height: var(--tap); background: none; border: none; color: #9fc3ee;
+  font-size: 12.5px; font-weight: 700; padding: 0 4px; margin-left: auto;
+}
+/* every older fold gets a thumb-sized summary and the same arrow */
+.strategy > summary, details.grp > summary, details.order > summary {
+  display: flex; align-items: center; min-height: var(--tap); list-style: none;
+}
+.strategy > summary::-webkit-details-marker, details.grp > summary::-webkit-details-marker,
+details.order > summary::-webkit-details-marker { display: none; }
+.strategy > summary::after, details.grp > summary::after, details.order > summary::after {
+  content: "▾"; margin-left: auto; padding-left: 8px; color: var(--dim);
+}
+.strategy[open] > summary::after, details.grp[open] > summary::after,
+details.order[open] > summary::after { content: "▴"; }
+/* the summary and the backup line stay above the pinned cards */
+#page-positions > .funnel, #page-positions > .warnline { order: -3; }
+details.more > summary { list-style: none; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::after { content: "▾"; margin-left: auto; color: var(--dim); }
+details.more[open] > summary::after { content: "▴"; }
