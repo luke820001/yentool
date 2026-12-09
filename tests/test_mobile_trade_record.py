@@ -442,11 +442,13 @@ class TheRecordCodeStaysPrivateAndInsideTheRules(unittest.TestCase):
 
 
 class TheNewShellIsVersioned(unittest.TestCase):
-    def test_version_35_everywhere(self):
+    def test_version_36_everywhere(self):
+        # moved 35 -> 36 with the 2026-12-09 capital account / layout release;
+        # the point (sw VERSION and both ?v= agree) is unchanged.
         sw = (ROOT / "mobile" / "sw.js").read_text(encoding="utf-8")
         html = (ROOT / "mobile" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('const VERSION = "v35";', sw)
-        self.assertEqual(re.findall(r"\?v=(\d+)", html), ["35", "35"])
+        self.assertIn('const VERSION = "v36";', sw)
+        self.assertEqual(re.findall(r"\?v=(\d+)", html), ["36", "36"])
 
     def test_the_readme_documents_the_view_and_the_contract(self):
         text = (ROOT / "mobile" / "README.md").read_text(encoding="utf-8")

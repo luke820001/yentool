@@ -218,7 +218,7 @@ const PAGES = [
   ["picks", "建議"],
   ["positions", "持倉"],
   ["perf", "績效"],
-  ["research", "研究"],
+  ["research", "更多"],      // was 研究; the page id stays "research"
 ];
 
 /* ============================================================================
@@ -1735,6 +1735,7 @@ const STATE = {
   query: "",
   refOpen: false,          // the 參考 group's <details>, kept across re-renders
   orderOpen: {},           // {stock_id: false} for an order guide the user closed
+  fold: {},                // {key: bool} for every foldHtml() the user opened or closed
   loadedAt: "",
 };
 
@@ -2499,7 +2500,7 @@ function pendingItems() {
 // Report 6.4: amounts add up, PERCENTAGES DO NOT, and a total built from mixed
 // valuation dates has to say so.
 function portfolioSummary() {
-  let totalBook = 0, totalGross = 0, realized = 0, dayPnl = 0, invested = 0;
+  let totalBook = 0, totalGross = 0, realized = 0, dayPnl = 0, invested = 0, unrealized = 0;
   let netIfLiq = 0, netIfLiqKnown = true;
   let openN = 0, valuationDate = "";
   const staleList = [];
@@ -2526,6 +2527,7 @@ function portfolioSummary() {
     if (!m) continue;
     totalBook += m.total_book;
     totalGross += m.total_gross;
+    unrealized += m.unrealized_book || 0;
     // An unpriced holding contributes its REALISED part and nothing else. The
     // account total therefore has a known hole in it, and must say so.
     if (m.close_price === null && pos.status === "open") unpriced.push(pos.stock_id);
@@ -2548,6 +2550,7 @@ function portfolioSummary() {
     invested_cost: invested,
     total_book: totalBook,
     total_gross: totalGross,
+    unrealized_book: unrealized,
     realized_net: realized,
     day_pnl: dayPnl,
     day_pnl_complete: dayPnlComplete,
@@ -2590,72 +2593,90 @@ function noticeHtml(tone, text) {
   return `<div class="notice ${tone}">${esc(text)}</div>`;
 }
 
+// A collapsed <details> whose open state survives re-renders: the toggle
+// listener at the bottom records it in STATE.fold[key]. `summary` is HTML, so
+// the caller escapes whatever it puts there.
+function foldHtml(key, summary, bodyHtml, cls, dflt) {
+  const open = STATE.fold[key] === undefined ? !!dflt : STATE.fold[key];
+  return `<details class="fold ${esc(cls || "")}" data-fold="${esc(key)}"${open ? " open" : ""}>` +
+    `<summary>${summary}</summary>${bodyHtml}</details>`;
+}
+
 function btn(action, label, cls, data) {
   const attrs = Object.entries(data || {})
     .map(([k, v]) => ` data-${k}="${esc(v)}"`).join("");
   return `<button type="button" class="btn ${cls || ""}" data-act="${esc(action)}"${attrs}>${esc(label)}</button>`;
 }
 
-// Global banners: scan/quote faults, degraded feed, stale scan. These use
+// Global notices: scan/quote faults, degraded feed, stale scan. These use
 // .notice, which is a DATA notice. F10: the old build shared the class name
 // `.stale` between "the data is old" (display:none until shown) and "this card
 // is past its exit date", so an overdue holding inherited display:none and
 // became completely invisible. Data notices and card states now have
 // disjoint class namespaces, and no card state ever hides anything.
+//
+// 2026-12-09: they no longer stack as banners above every page. Everything
+// collapses into ONE chip in the header ("⚠ 自我檢測 3 項"); a tap opens the
+// full sentences, worst first. Nothing is dropped, only folded.
 function renderNotices() {
-  const out = [];
+  const items = [];
+  const add = (tone, label, text) => items.push({ tone, label, html: noticeHtml(tone, text) });
   const m = STATE.meta;
   if (LEDGER_ERROR) {
-    out.push(noticeHtml("err", `⚠ 無法開啟本機資料庫，持倉功能停用（${LEDGER_ERROR}）· 行情與建議仍可使用`));
+    add("err", "資料庫不可用", `⚠ 無法開啟本機資料庫，持倉功能停用（${LEDGER_ERROR}）· 行情與建議仍可使用`);
   }
   if (STATE.scanError) {
-    out.push(noticeHtml("err", `⚠ 無法更新掃描結果（${STATE.scanError}）· 以下為上次成功載入的資料`));
+    add("err", "更新失敗", `⚠ 無法更新掃描結果（${STATE.scanError}）· 以下為上次成功載入的資料`);
   }
   if (m.degraded) {
-    out.push(noticeHtml("err", `⚠ 資料源異常（${m.degraded}）· 缺漏市場≠空手 · 持倉照常追蹤，狀態未被覆寫`));
+    add("err", "資料源異常", `⚠ 資料源異常（${m.degraded}）· 缺漏市場≠空手 · 持倉照常追蹤，狀態未被覆寫`);
   }
   if (STATE.quotesError) {
-    out.push(noticeHtml("warn",
-      `⚠ 報價檔 quotes.json 無法讀取（${STATE.quotesError}）· 持倉沿用先前估值，日期見各卡片`));
+    add("warn", "報價檔無法讀取",
+      `⚠ 報價檔 quotes.json 無法讀取（${STATE.quotesError}）· 持倉沿用先前估值，日期見各卡片`);
   }
   const dataDate = effectiveDataDate();
   if (dataDate && CAL_LAST && dataDate < CAL_LAST) {
-    out.push(noticeHtml("warn", `⏳ 掃描結果為 ${dataDate}，已知最新交易日為 ${CAL_LAST}，建議重新整理`));
+    add("warn", "資料落後", `⏳ 掃描結果為 ${dataDate}，已知最新交易日為 ${CAL_LAST}，建議重新整理`);
   }
   if (!STATE.meta.data_date && dataDate) {
-    out.push(noticeHtml("info", `ℹ 舊版資料格式（未附 meta.data_date），行情日期取自個股 Data_Date：${dataDate}`));
+    add("info", "舊版資料格式", `ℹ 舊版資料格式（未附 meta.data_date），行情日期取自個股 Data_Date：${dataDate}`);
   }
   if (m.empty_ok) {
-    out.push(noticeHtml("info", "今日 0 檔入選 · 這是正常的空結果（資料源正常，非故障）"));
+    add("info", "今日 0 檔入選", "今日 0 檔入選 · 這是正常的空結果（資料源正常，非故障）");
   }
   // Column self-check (scanner/result_checks.py). The cloud audits every
   // column of this file before publishing; a fail means at least one column
   // is wrong and scan-timer is already retrying -- do not act on the numbers.
   const chk = m.checks;
   if (chk && chk.status === "fail") {
-    out.push(noticeHtml("err", `⚠ 欄位自我檢測未通過（${chk.errors} 項錯誤、${chk.warnings} 項警告：${checkCodes(chk)}）· 雲端會自動重掃 · 明細見「研究」頁`));
+    add("err", `自我檢測 ${(chk.errors || 0) + (chk.warnings || 0)} 項`,
+      `⚠ 欄位自我檢測未通過（${chk.errors} 項錯誤、${chk.warnings} 項警告：${checkCodes(chk)}）· 雲端會自動重掃 · 明細見「更多」頁`);
   } else if (chk && chk.status === "warn") {
-    out.push(noticeHtml("warn", `⚠ 欄位自我檢測 ${chk.warnings} 項警告（${checkCodes(chk)}）· 明細見「研究」頁`));
+    add("warn", `自我檢測 ${chk.warnings} 項`,
+      `⚠ 欄位自我檢測 ${chk.warnings} 項警告（${checkCodes(chk)}）· 明細見「更多」頁`);
   }
   // List freeze (scanner/list_freeze.py). A provisional list can still change;
   // a revised final one says why it changed.
   const ls = listStatus();
   if (ls && ls.state === "provisional") {
-    out.push(noticeHtml("warn", `⏳ 名單${listStatusText(ls)}`));
+    add("warn", "名單暫定", `⏳ 名單${listStatusText(ls)}`);
   } else if (ls && ls.state === "final" && (Number(ls.revision) || 1) > 1) {
-    out.push(noticeHtml("info", `ℹ 名單${listStatusText(ls)}`));
+    add("info", "名單已修訂", `ℹ 名單${listStatusText(ls)}`);
   }
   const rq = m.quality && m.quality.restrictions;
   if (rq && typeof rq === "object" && rq.ok === false) {
-    out.push(noticeHtml("warn", "⚠ 處置／注意股名單本次未取得：卡片上的交易限制可能不完整，下單前請在券商 App 確認"));
+    add("warn", "處置名單未取得", "⚠ 處置／注意股名單本次未取得：卡片上的交易限制可能不完整，下單前請在券商 App 確認");
   }
-  // Worst first (errors, then warnings, then info): the notices live in the
-  // sticky top bar and are height-capped there (styles.css .notices), so the
-  // ones that fit must be the ones that matter. Array.sort is stable.
-  const tone = (h) => (h.startsWith('<div class="notice err"') ? 0
-    : h.startsWith('<div class="notice warn"') ? 1 : 2);
-  out.sort((a, b) => tone(a) - tone(b));
-  $("#notices").innerHTML = out.join("");
+  // Worst first (errors, then warnings, then info). Array.sort is stable.
+  const rank = { err: 0, warn: 1, info: 2 };
+  items.sort((a, b) => rank[a.tone] - rank[b.tone]);
+  if (!items.length) { $("#notices").innerHTML = ""; return; }
+  const worst = items[0].tone;
+  const label = items[0].label + (items.length > 1 ? ` ＋${items.length - 1}` : "");
+  const icon = worst === "info" ? "ℹ" : "⚠";
+  $("#notices").innerHTML = foldHtml("alerts", esc(`${icon} ${label}`),
+    `<div class="alerts-body">${items.map((x) => x.html).join("")}</div>`, `alerts ${worst}`, false);
 }
 
 function checkCodes(chk) {
@@ -2692,73 +2713,143 @@ function render() {
  * ==========================================================================*/
 
 // --- 11.1 今日總覽 (report 7.2) ---------------------------------------------
+// 2026-12-09 order: one status line, what to do today, the capital card, the
+// P&L card, the market gate (+ crash sleeve), the strategy blurb (folded).
+function statusLineHtml(s) {
+  const m = STATE.meta;
+  const dd = effectiveDataDate();
+  const reg = regimeView();
+  const stale = !dd || dataIsStale();
+  const rows = `
+    <div class="asof-block">
+      <div class="asof-line"><span>行情截至</span><b>${esc(dd || "未知")} 收盤</b></div>
+      <div class="asof-line"><span>最近成功更新</span><b>${esc(String(m.scan_time || "未知"))}</b></div>
+      <div class="asof-line"><span>清單狀態</span><b>${esc(listStatusText(listStatus()))}</b></div>
+      <div class="asof-line"><span>資料完整度</span><b>${esc(dataCompletenessText())}</b></div>
+      <div class="asof-line"><span>估值日期</span><b>${esc(s.valuation_date || "尚無估值")}${s.valuation_complete ? "" : " · 估值不完整"}</b></div>
+    </div>`;
+  const sum = `<span>資料 ${esc(dd ? mmdd(dd) : "未知")}</span>` +
+    `<span class="pill ${reg.enterOk ? "ok" : "off"}">大盤閘門${reg.enterOk ? "開" : "關"}</span>` +
+    `<span class="pill ${stale ? "warn" : "ok"}">${stale ? "資料落後" : "資料最新"}</span>`;
+  return foldHtml("status", sum, rows, "statusline", false);
+}
+
+// The things that need a human today. Each row jumps to where it is done.
+function todoHtml(s, pending, picksN, d10) {
+  const horizon = STRATEGY.horizon;
+  const list = pending.length
+    ? `<ul class="pending">${pending.map((p) =>
+        `<li class="p-${esc(p.kind)}">${esc(p.text)}</li>`).join("")}</ul>`
+    : `<div class="empty-inline">目前沒有待處理事項。</div>`;
+  const row = (cls, text, go, page) =>
+    `<button type="button" class="todo-row ${cls}" data-act="page" data-page="${page}">` +
+    `<span>${esc(text)}</span><span class="go">${esc(go)} ›</span></button>`;
+  return `<div class="sec todo"><h2>今天要做的事</h2>${list}
+    <div class="todo-rows">
+      ${row(pending.length ? "alert" : "", `待處理 ${pending.length}`, "前往持倉", "positions")}
+      ${row("", `今日可買 ${picksN}`, "看建議", "picks")}
+      ${row(d10 ? "alert" : "", `D${horizon}到期 ${d10}`, "看持倉", "positions")}
+    </div></div>`;
+}
+
+// 帳戶權益 large, a bar of 已投入 vs 可用資金, slots n/N, 每格資金, and the three
+// buttons. Unset: one prominent prompt instead.
+function capitalCardHtml() {
+  const a = capitalAccount();
+  if (!a.set) {
+    return `<div class="sec cap"><h2>資金</h2><div class="card cap unset">
+      <b>還沒有設定預計投入金額</b>
+      <div class="hint">設定後，建議頁會依帳戶權益換算每檔建議股數，總覽會顯示可用資金與報酬率。${esc(SIZING_CAPTION)}。</div>
+      <div class="btns">${btn("cap-set", "設定預計投入金額", "primary")}</div>
+    </div></div>`;
+  }
+  const eq = a.equityCents;
+  const usedPct = eq > 0 ? Math.min(100, Math.max(0, (a.investedCents / eq) * 100)) : (a.investedCents > 0 ? 100 : 0);
+  const over = a.availableCents < 0;
+  const bar = `<div class="cap-bar${over ? " over" : ""}" role="img" aria-label="已投入 ${esc(fmtCents(a.investedCents))}，可用資金 ${esc(fmtCents(a.availableCents))}">` +
+    `<span class="inv" style="width:${usedPct.toFixed(1)}%"></span></div>`;
+  return `<div class="sec cap"><h2>資金</h2><div class="card cap">
+    <div class="big-l">帳戶權益</div>
+    <div class="big-n">${esc(ntd(eq, true))}</div>
+    <div class="sm">${esc(CAPITAL_TEXT.equity.split("：")[1])}</div>
+    ${bar}
+    <div class="cap-legend"><span>已投入 NT$ ${esc(fmtCents(a.investedCents))}</span>` +
+    `<span class="${over ? "neg" : "pos"}">可用資金 ${esc(ntd(a.availableCents, true))}</span></div>
+    ${over ? `<div class="notice warn">可用資金是負的：已投入的部位比帳戶權益還多。持倉不受影響，但買不起新的部位；可以「增加投入」或等部位出場。</div>` : ""}
+    <div class="kv2">
+      ${kv("格數", `${a.openCount} / ${a.slots}`, a.openCount > a.slots ? "warn" : "", "持倉檔數 / 上限")}
+      ${kv("每格資金", "NT$ " + esc(fmtCents(a.perSlotCents)), "", "帳戶權益 ÷ 格數")}
+      ${kv("淨投入", "NT$ " + esc(fmtCents(a.netCents)), "", "增加減去減少的加總")}
+      ${kv("單筆風險上限", "NT$ " + esc(fmtCents(a.riskCents)), "", `帳戶權益 × ${a.riskPct}%`)}
+    </div>
+    <div class="btns">${btn("cap-add", "增加投入", "primary")}${btn("cap-reduce", "減少投入", "")}${btn("cap-log", "紀錄", "")}</div>
+    ${foldHtml("capnote", "說明", `<div class="plan">${esc(Object.values(CAPITAL_TEXT).join("。\n"))}。</div>` +
+      `<div class="hint">${esc(SIZING_CAPTION)}。</div>`, "more", false)}
+  </div></div>`;
+}
+
+// 帳面總損益 and 帳戶報酬率 first, 今日損益 and 已實現淨損益 under them, the
+// rest folded. The four totals stay apart (report 6.3: gross / book /
+// net-if-liquidated never share one "總獲利" label).
+function pnlCardHtml(s) {
+  const a = capitalAccount();
+  const cell = (label, c, big) => {
+    const cls = c === null ? "flat" : signClass(c);
+    return `<div class="total${big ? " big" : ""}"><span class="t-l">${esc(label)}</span>` +
+      `<span class="t-v ${cls}">${esc(c === null ? "-" : fmtPnl(c))}</span></div>`;
+  };
+  const ret = a.set && a.returnPct !== null
+    ? `<span class="t-v ${signClass(a.pnlCents)}">${esc(fmtPct(a.returnPct))}</span>`
+    : `<span class="t-v flat">-</span>`;
+  const subs = [
+    ["帳面總損益", "已實現淨損益＋未實現帳面損益（未扣未來賣出費稅）" +
+      (s.unpriced.length ? `｜${s.unpriced.length} 檔無報價未計入未實現部分：${s.unpriced.join("、")}` : "")],
+    ["今日損益", s.day_pnl_complete ? "同一估值日的價差變動" : "部分持倉估值日不同，僅計最新估值日"],
+    ["已實現淨損益", "已扣實際手續費與交易稅"],
+    ["價差總損益", "只算價差，不含任何費稅"],
+    ["若今日全數賣出估計淨損益", "帳面總損益扣掉賣出費稅的估計值"],
+    ["帳戶報酬率", CAPITAL_TEXT.ret.split("：")[1]],
+  ];
+  const more = `<div class="totals">${cell("價差總損益", s.total_gross)}${cell("若今日全數賣出估計淨損益", s.net_if_liquidated)}</div>` +
+    `<div class="hint">${subs.map(([k, v]) => `${esc(k)}：${esc(v)}`).join("<br>")}</div>` +
+    `<div class="hint">報酬率不可相加：帳面總損益 ÷ 投入成本 ${
+      s.return_on_cost === null ? "（尚無成本基礎）" : "＝ " + esc(fmtPct(s.return_on_cost))
+    }（靜態同批投入口徑）</div>`;
+  return `<div class="sec"><h2>損益</h2><div class="card pnl">
+    <div class="totals head">
+      ${cell("帳面總損益", s.total_book, true)}
+      <div class="total big"><span class="t-l">帳戶報酬率</span>${ret}</div>
+    </div>
+    <div class="totals">${cell("今日損益", s.day_pnl)}${cell("已實現淨損益", s.realized_net)}</div>
+    ${a.set ? "" : `<div class="hint">設定預計投入金額後才會有帳戶報酬率。</div>`}
+    ${foldHtml("pnlmore", "其他數字與說明", more, "more", false)}
+  </div></div>`;
+}
+
 function renderToday() {
   const s = portfolioSummary();
   const pending = pendingItems();
   const picks = STATE.rows.filter((r) => buyVerdict(r).ok);
   const reg = regimeView();
   const m = STATE.meta;
-  const horizon = STRATEGY.horizon;
   // the time-exit family: due, kept by the ride, at the cap, past the cap
   const d10 = pending.filter((p) => p.kind === "d10" || p.kind === "cap" || p.kind === "past_cap").length;
-
-  const head = `
-    <div class="asof-block">
-      <div class="asof-line"><span>行情截至</span><b>${esc(effectiveDataDate() || "未知")} 收盤</b></div>
-      <div class="asof-line"><span>最近成功更新</span><b>${esc(String(m.scan_time || "未知"))}</b></div>
-      <div class="asof-line"><span>清單狀態</span><b>${esc(listStatusText(listStatus()))}</b></div>
-      <div class="asof-line"><span>資料完整度</span><b>${esc(dataCompletenessText())}</b></div>
-      <div class="asof-line"><span>估值日期</span><b>${esc(s.valuation_date || "尚無估值")}${s.valuation_complete ? "" : " · 估值不完整"}</b></div>
-    </div>`;
-
-  // The four totals stay apart. Report 6.3 forbids gross / book / net-if-
-  // liquidated sharing one "總獲利" label, so each carries its own basis.
-  const totals = `
-    <div class="totals">
-      ${totalCard("帳面總損益", s.total_book,
-        "已實現淨損益＋未實現帳面損益（未扣未來賣出費稅）" +
-        (s.unpriced.length ? `｜${s.unpriced.length} 檔無報價未計入未實現部分：${s.unpriced.join("、")}` : ""))}
-      ${totalCard("今日損益", s.day_pnl, s.day_pnl_complete ? "同一估值日的價差變動" : "部分持倉估值日不同，僅計最新估值日")}
-      ${totalCard("已實現淨損益", s.realized_net, "已扣實際手續費與交易稅")}
-      ${totalCard("價差總損益", s.total_gross, "只算價差，不含任何費稅")}
-      ${totalCard("若今日全數賣出估計淨損益", s.net_if_liquidated, "帳面總損益扣掉賣出費稅的估計值")}
-    </div>
-    <div class="hint">報酬率不可相加：帳面總損益 ÷ 投入成本 ${
-      s.return_on_cost === null ? "（尚無成本基礎）" : "＝ " + fmtPct(s.return_on_cost)
-    }（靜態同批投入口徑）</div>`;
-
-  const chips = `
-    <div class="chip-row">
-      <button type="button" class="stat ${pending.length ? "alert" : ""}" data-act="page" data-page="positions">待處理 ${pending.length}</button>
-      <button type="button" class="stat" data-act="page" data-page="picks">今日可買 ${picks.length}</button>
-      <button type="button" class="stat" data-act="page" data-page="positions">持倉 ${s.open_positions}</button>
-      <button type="button" class="stat ${d10 ? "alert" : ""}" data-act="page" data-page="positions">D${horizon}到期 ${d10}</button>
-    </div>`;
-
-  const pendingHtml = pending.length
-    ? `<ul class="pending">${pending.map((p) =>
-        `<li class="p-${esc(p.kind)}">${esc(p.text)}</li>`).join("")}</ul>`
-    : `<div class="empty-inline">目前沒有待處理事項。</div>`;
+  const capitalSet = capitalAccount().set;
 
   document.getElementById("page-today").innerHTML =
-    head +
-    `<div class="sec"><h2>總損益</h2>${totals}</div>` +
-    chips +
-    `<div class="sec"><h2>待處理 ${pending.length}</h2>${pendingHtml}</div>` +
+    statusLineHtml(s) +
+    // the first-time prompt leads when nothing is set; the card sits after the
+    // to-do list once it is
+    (capitalSet ? "" : capitalCardHtml()) +
+    todoHtml(s, pending, picks.length, d10) +
+    (capitalSet ? capitalCardHtml() : "") +
+    pnlCardHtml(s) +
     `<div class="sec"><h2>大盤</h2><div class="notice ${reg.tone === "on" ? "ok" : reg.tone === "mid" ? "warn" : "err"}">` +
       `${esc(reg.text)}${reg.asOf ? esc(` · 判定資料日 ${reg.asOf}`) : ""}</div>` +
       (m.regime && m.regime.text ? `<div class="hint">${esc(m.regime.text)}</div>` : "") +
     `</div>` +
     crashCardHtml(m) +
     strategyCardHtml();
-}
-
-function totalCard(label, valueCents, sub) {
-  const cls = valueCents === null ? "flat" : signClass(valueCents);
-  const val = valueCents === null ? "-" : fmtPnl(valueCents);
-  return `<div class="total"><span class="t-l">${esc(label)}</span>` +
-    `<span class="t-v ${cls}">${esc(val)}</span>` +
-    `<span class="t-s">${esc(sub)}</span></div>`;
 }
 
 function dataCompletenessText() {
@@ -3350,19 +3441,38 @@ function sizingFromMeta(m) {
   return v.ok ? v.value : null;
 }
 
+// The lenient reader: the capital mirror may be below the 10,000 floor (or 0
+// after every movement was deleted) while slots and risk % are still the
+// owner's settings and must not be lost.
+function sizingParamsFromMeta(m) {
+  if (!m || typeof m !== "object") return null;
+  const cc = Number(m.capital_cents);
+  if (!Number.isInteger(cc) || cc < 0 || cc % 100 !== 0) return null;
+  return normSizing({ capital: cc / 100, slots: m.max_slots, risk_pct: m.risk_pct });
+}
+
+// Same checks as validateSizing for slots and risk %, but the capital may be
+// any whole NT$ from 0 up: since 2026-12-09 it is the net of the capital
+// movements, which can be reduced below the 10,000 a first deposit needs.
+function normSizing(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const cap = Number(obj.capital);
+  if (!Number.isInteger(cap) || cap < 0 || cap > 100000000) return null;
+  const v = validateSizing({ capital: "10000", slots: String(obj.slots), risk_pct: String(obj.risk_pct) });
+  return v.ok ? { capital: cap, slots: v.value.slots, risk_pct: v.value.risk_pct } : null;
+}
+
 function loadSizing() {
   if (SIZING_MEM) {
-    const m = validateSizing(SIZING_MEM);
-    if (m.ok) return m.value;
+    const m = normSizing(SIZING_MEM);
+    if (m) return m;
   }
   let obj = null;
   try {
     const raw = localStorage.getItem(SIZING_KEY);
     if (raw) obj = JSON.parse(raw);
   } catch (e) { obj = null; }
-  if (!obj) return null;
-  const v = validateSizing(obj);
-  return v.ok ? v.value : null;
+  return normSizing(obj);
 }
 
 // true when at least one durable copy was written (IndexedDB is async: its
@@ -3389,7 +3499,10 @@ function saveSizing(value) {
 // monotone test rather than a division. Pure: no STATE.
 function sizePosition(priceCents, stopCents, sizing, sched, opts) {
   const o = opts || {};
-  const capCents = sizing.capital * 100;
+  // 2026-12-09: the base is the account equity when the caller passes it
+  // (`capital_cents`, see capitalAccount); a bare {capital} keeps its old meaning
+  // of whole NT$, so with no realised P&L both give the identical sizing.
+  const capCents = sizing.capital_cents !== undefined ? sizing.capital_cents : sizing.capital * 100;
   const slots = sizing.slots;
   const budgetCents = Math.floor(capCents / slots);
   const riskCents = Math.floor(capCents * Math.round(sizing.risk_pct * 100) / 10000);
@@ -3448,16 +3561,21 @@ function sizingStop(r, P) {
 }
 
 function sizingFor(r) {
-  const sz = loadSizing();
-  if (!sz) return null;
+  const acc = capitalAccount();
+  if (!acc.set) return null;
   const init = cents(r.Initial_Buy_Price);
   const P = init !== null ? init : cents(r.Close_Price);
   if (!P) return null;
   const S = sizingStop(r, P);
   const held = heldIds();
+  // The base is the ACCOUNT EQUITY (net deposits + realised P&L), not the static
+  // deposit: with no realised P&L the two are the same number, so the result is
+  // identical to the old fixed-capital sizing (tests/capital_probe.js proves it).
+  const sz = { capital: acc.netCents / 100, capital_cents: Math.max(acc.equityCents, 0),
+               slots: acc.slots, risk_pct: acc.riskPct };
   const res = sizePosition(P, S, sz, schedule(STATE.settings.fee_schedule),
     { held: held.has(String(r.Stock_ID)), openCount: held.size });
-  return Object.assign({ sizing: sz, priceCents: P, stopCents: S }, res);
+  return Object.assign({ sizing: sz, priceCents: P, stopCents: S, availableCents: acc.availableCents }, res);
 }
 
 const SIZE_LIMIT_TEXT = { budget: "每格資金", risk: "單筆風險", price: "每格資金", stop: "停損價" };
@@ -3465,7 +3583,7 @@ const SIZE_LIMIT_TEXT = { budget: "每格資金", risk: "單筆風險", price: "
 function sizingHtml(r, s) {
   if (!s) {
     return `<div class="sizing hint">尚未設定資金：設定後會換算建議股數（${esc(SIZING_CAPTION)}）。` +
-      `<div class="btns">${btn("sizing", "設定資金與格數", "")}</div></div>`;
+      `<div class="btns">${btn("cap-set", "設定預計投入金額", "")}</div></div>`;
   }
   const sz = s.sizing;
   const lines = [];
@@ -3478,7 +3596,7 @@ function sizingHtml(r, s) {
   } else {
     lines.push(`<b>單筆風險上限 NT$${esc(fmtCents(s.riskCents))} 連 1 股都不夠</b>（每股到停損約 NT$${esc(fmtCents(s.priceCents - s.stopCents))}）`);
   }
-  lines.push(`以參考價 ${esc(fmtPrice(s.priceCents))}、停損 ${esc(fmtPrice(s.stopCents))} 估算；每格 NT$${esc(fmtCents(s.budgetCents))}（資金 ÷ ${sz.slots} 格）、單筆風險上限 ${esc(String(sz.risk_pct))}%＝NT$${esc(fmtCents(s.riskCents))}，取較小者（${esc(SIZE_LIMIT_TEXT[s.limit] || s.limit)}限制）`);
+  lines.push(`以參考價 ${esc(fmtPrice(s.priceCents))}、停損 ${esc(fmtPrice(s.stopCents))} 估算；每格 NT$${esc(fmtCents(s.budgetCents))}（帳戶權益 ÷ ${sz.slots} 格）、單筆風險上限 ${esc(String(sz.risk_pct))}%＝NT$${esc(fmtCents(s.riskCents))}，取較小者（${esc(SIZE_LIMIT_TEXT[s.limit] || s.limit)}限制）`);
   if (s.rtPct !== null) {
     lines.push(`手續費＋稅 來回約 ${esc(s.rtPct.toFixed(3))}%（回測假設 0.585%）`);
   }
@@ -3488,46 +3606,403 @@ function sizingHtml(r, s) {
   if (s.maxLossCents !== null) {
     lines.push(`觸停損最大虧損 約 NT$${esc(fmtCents(s.maxLossCents))}（含費稅，跳空跌破時會更多）`);
   }
+  if (s.shares > 0 && s.availableCents !== undefined &&
+      s.shares * s.priceCents + s.buyFeeCents > s.availableCents) {
+    lines.push(`<span class="warn">可用資金 ${esc(ntd(s.availableCents))} 不夠買這個股數（已投入的部位占用了資金）</span>`);
+  }
   if (s.held) lines.push(`<span class="warn">你已持有此檔：同一檔只持有一個部位</span>`);
   else if (s.slotsFree <= 0) lines.push(`<span class="warn">${sz.slots} 格已滿：騰出的格子下一個交易日再用</span>`);
   else lines.push(`可用倉位 ${s.slotsFree}/${sz.slots}`);
   return `<div class="sizing plan">${lines.join("<br>")}` +
     `<div class="hint">${esc(SIZING_CAPTION)}；實際成交價是隔日開盤，股數請自行填寫。</div>` +
-    `<div class="btns">${btn("sizing", "調整資金設定", "")}</div></div>`;
+    `<div class="btns">${btn("sizing", "調整格數與風險", "")}</div></div>`;
 }
 
+// Slots and single-trade risk %. The amount itself is the capital account
+// (增加投入 / 減少投入), so it is not a field here any more.
 function openSizingForm() {
   const cur = loadSizing();
+  const acc = capitalAccount();
   const body =
     `<div class="hint">${esc(SIZING_CAPTION)}。設定只存在這支手機，會跟著「匯出備份」一起帶走，不會上傳。</div>` +
-    field("capital", "投入這套規則的資金（新台幣元）", cur ? cur.capital : "",
-      { inputmode: "numeric", hint: "整數，10,000～100,000,000" }) +
+    (acc.set
+      ? `<div class="plan">目前淨投入 NT$${esc(fmtCents(acc.netCents))}、帳戶權益 ${esc(ntd(acc.equityCents))}；金額請用「增加投入／減少投入」調整。</div>`
+      : `<div class="plan">還沒有設定預計投入金額。<div class="btns">${btn("cap-set", "設定預計投入金額", "primary")}</div></div>`) +
     field("slots", "格數（同時最多持有幾檔）", cur ? cur.slots : SIZING_DEFAULTS.slots,
       { inputmode: "numeric", hint: "1～20，預設 8；建議 5～8" }) +
-    field("risk_pct", "單筆觸停損時最多虧損資金的 %", cur ? cur.risk_pct : SIZING_DEFAULTS.risk_pct,
+    field("risk_pct", "單筆觸停損時最多虧損帳戶權益的 %", cur ? cur.risk_pct : SIZING_DEFAULTS.risk_pct,
       { inputmode: "decimal", hint: "0.1～5，預設 1" }) +
-    `<div class="plan">${esc(SLOT_GUIDANCE)}</div>`;
-  openModal("資金設定", body, { submit: "sizing-save", submitLabel: "儲存" });
+    `<details class="more"><summary>說明：格數怎麼選</summary><div class="plan">${esc(SLOT_GUIDANCE)}</div></details>`;
+  openModal("格數與風險設定", body, { submit: "sizing-save", submitLabel: "儲存" });
 }
 
 function saveSizingForm() {
   const modal = $("#modal");
-  const chk = validateSizing(readForm(modal));
+  const chk = validateSlotsRisk(readForm(modal));
   if (!chk.ok) {
     showErrors(modal, chk.errs);
-    toast("資金設定有誤，未儲存");
+    toast("設定有誤，未儲存");
     return;
   }
-  const kept = saveSizing(chk.value);
+  const acc = capitalAccount();
+  const kept = saveSizing({ capital: acc.netCents / 100, slots: chk.value.slots, risk_pct: chk.value.risk_pct });
   closeModal();
-  toast(kept ? "已儲存資金設定" : "已套用；這個瀏覽器無法永久保存，下次開啟需重設");
+  toast(kept ? "已儲存格數與風險設定" : "已套用；這個瀏覽器無法永久保存，下次開啟需重設");
   render();
 }
 
 function sizingSummaryText() {
+  const acc = capitalAccount();
+  if (!acc.set) return "尚未設定";
+  return `淨投入 NT$${fmtCents(acc.netCents)}｜帳戶權益 ${ntd(acc.equityCents)}｜${acc.slots} 格｜單筆風險 ${acc.riskPct}%`;
+}
+
+/* ============================================================================
+ * 6c. Capital account (2026-12-09)
+ *
+ * The planned amount used to be one static number. It is now a LEDGER of
+ * movements {id, date, amount_cents (signed: + add, - reduce), note,
+ * created_at} in the IndexedDB meta row "capital" ({v: 1, movements}), mirrored
+ * to localStorage like `sizing`. Definitions (shown with a one-line gloss in the
+ * UI, CAPITAL_TEXT):
+ *
+ *   淨投入     = sum of the movements
+ *   帳戶權益   = 淨投入 + 已實現淨損益   (unrealised is NOT in it, so the
+ *                per-slot amount does not move every day)
+ *   已投入     = book cost of the open positions (cost_basis, fees included)
+ *   可用資金   = 帳戶權益 - 已投入        (negative: a warning, not an error)
+ *   每格資金   = 帳戶權益 / 格數;  單筆風險 = 帳戶權益 x 風險 %
+ *   帳戶報酬率 = (已實現淨損益 + 未實現帳面損益) / 淨投入, a simple rate, NOT
+ *                time-weighted: adding money late dilutes it, reducing inflates it
+ *
+ * `sizing.capital` is kept equal to the net so older code paths and older
+ * backups keep working. Nothing here touches positions or executions.
+ * ==========================================================================*/
+
+const CAPITAL_KEY = "yt_capital_v1";
+const CAPITAL_META = "capital";
+const CAPITAL_LIMIT = 100000000;        // NT$: one movement, and the net
+const CAPITAL_MIN_SET = 10000;          // NT$: the first deposit (as validateSizing)
+const CAPITAL_NOTE_MAX = 40;
+let CAPITAL_MEM = null;                 // validated movements once loaded or saved
+let CAPITAL_DROPPED = 0;                // stored rows ignored as malformed
+
+const CAPITAL_TEXT = {
+  net: "淨投入：你放進這套規則的錢，增加與減少的加總",
+  equity: "帳戶權益：淨投入加已實現淨損益（不含未實現，每格金額才不會天天跳）",
+  invested: "已投入：目前持股的帳面成本（含買入手續費）",
+  available: "可用資金：帳戶權益減已投入",
+  slot: "每格資金：帳戶權益 ÷ 格數",
+  ret: "帳戶報酬率：（已實現＋未實現帳面損益）÷ 淨投入，簡單比率，沒有依投入時間加權",
+};
+
+// Time-ordered, so two movements saved in the same minute (created_at has no
+// seconds) still sort in the order they were made.
+// "NT$1,000" / "-NT$1,000": the sign goes in front of the currency, not after it.
+function ntd(c, spaced) {
+  return (c < 0 ? "-" : "") + "NT$" + (spaced ? " " : "") + fmtCents(Math.abs(c));
+}
+
+function newMovementId() {
+  return "cap-" + Date.now().toString(36).padStart(9, "0") + "-" + newId("").slice(1, 5);
+}
+
+function isRealDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s || ""))) return false;
+  const d = new Date(String(s) + "T00:00:00Z");
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === String(s);
+}
+
+// One stored movement, or null when it is not one. Whole NT$ only: an amount
+// with cents would put a fraction of a dollar into every per-slot figure.
+function cleanMovement(m) {
+  if (!m || typeof m !== "object") return null;
+  const id = typeof m.id === "string" ? m.id : "";
+  const a = m.amount_cents;
+  if (!id || id.length > 64 || !isRealDate(m.date)) return null;
+  if (!Number.isInteger(a) || a === 0 || a % 100 !== 0 || Math.abs(a) > CAPITAL_LIMIT * 100) return null;
+  const note = m.note === null || m.note === undefined ? "" : m.note;
+  if (typeof note !== "string" || note.length > CAPITAL_NOTE_MAX) return null;
+  const at = m.created_at === null || m.created_at === undefined ? "" : m.created_at;
+  if (typeof at !== "string") return null;
+  return { id, date: String(m.date), amount_cents: a, note, created_at: at };
+}
+
+function sortMovements(list) {
+  return list.slice().sort((a, b) => a.date.localeCompare(b.date) ||
+    a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+}
+
+// {list, dropped} from a stored {v, movements}; null when it is not one.
+function movementsFromMeta(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.movements)) return null;
+  const seen = new Set();
+  const list = [];
+  let dropped = 0;
+  for (const raw of value.movements) {
+    const m = cleanMovement(raw);
+    if (!m || seen.has(m.id)) { dropped += 1; continue; }
+    seen.add(m.id);
+    list.push(m);
+  }
+  return { list: sortMovements(list), dropped };
+}
+
+function movementsToMeta(list) { return { v: 1, movements: list }; }
+
+function netCentsOf(list) { return list.reduce((a, m) => a + m.amount_cents, 0); }
+
+function capitalMovements() {
+  if (CAPITAL_MEM) return CAPITAL_MEM;
+  try {
+    const raw = localStorage.getItem(CAPITAL_KEY);
+    if (raw) {
+      const r = movementsFromMeta(JSON.parse(raw));
+      if (r) return r.list;
+    }
+  } catch (e) { /* blocked storage: nothing remembered */ }
+  return [];
+}
+
+// true when at least one durable copy was written.
+async function saveCapital(list) {
+  CAPITAL_MEM = list;
+  let kept = false;
+  try {
+    localStorage.setItem(CAPITAL_KEY, JSON.stringify(movementsToMeta(list)));
+    kept = true;
+  } catch (e) { /* blocked storage: the DB copy below, or memory only */ }
+  if (DB_OK) {
+    try { await metaSet(CAPITAL_META, movementsToMeta(list)); kept = true; }
+    catch (e) { /* the localStorage copy, or memory only */ }
+  }
+  return kept;
+}
+
+// Keep `sizing.capital` equal to the net, so a backup read by older code (or a
+// path that still reads sizing) sees the same amount.
+function mirrorSizing(netCents) {
   const sz = loadSizing();
-  if (!sz) return "尚未設定";
-  return `資金 NT$${sz.capital.toLocaleString("en-US")}｜${sz.slots} 格｜單筆風險 ${sz.risk_pct}%`;
+  return saveSizing({ capital: Math.floor(netCents / 100),
+    slots: sz ? sz.slots : SIZING_DEFAULTS.slots,
+    risk_pct: sz ? sz.risk_pct : SIZING_DEFAULTS.risk_pct });
+}
+
+async function commitMovements(list) {
+  const sorted = sortMovements(list);
+  const kept = await saveCapital(sorted);
+  mirrorSizing(netCentsOf(sorted));
+  return kept;
+}
+
+// Idempotent. With movements: make the sizing mirror equal their net. Without
+// any, but with a saved sizing capital: one 初始投入 movement for that amount.
+// Returns true when it created that movement.
+async function ensureCapital() {
+  const list = capitalMovements();
+  const sz = loadSizing();
+  if (list.length) {
+    if (!sz || sz.capital * 100 !== netCentsOf(list)) mirrorSizing(netCentsOf(list));
+    return false;
+  }
+  if (!sz || !(sz.capital > 0)) return false;
+  let date = taipeiDate(new Date());
+  if (DB_OK) {
+    try {
+      const row = await dbGet("meta", SIZING_META);
+      const d = row ? String(row.updated_at || "").slice(0, 10) : "";
+      if (isRealDate(d) && d <= date) date = d;
+    } catch (e) { /* the date of today is fine */ }
+  }
+  await saveCapital([{ id: newMovementId(), date, amount_cents: sz.capital * 100,
+                       note: "初始投入", created_at: nowStamp() }]);
+  return true;
+}
+
+// Pure arithmetic of the account. Every input is integer cents.
+function capitalMath(a) {
+  const equity = a.netCents + a.realizedCents;
+  const base = Math.max(equity, 0);
+  const pnl = a.realizedCents + a.unrealizedCents;
+  return {
+    netCents: a.netCents,
+    equityCents: equity,
+    investedCents: a.investedCents,
+    availableCents: equity - a.investedCents,
+    perSlotCents: Math.floor(base / a.slots),
+    riskCents: Math.floor(base * Math.round(a.riskPct * 100) / 10000),
+    pnlCents: pnl,
+    returnPct: a.netCents > 0 ? pctOf(pnl, a.netCents) : null,
+  };
+}
+
+function capitalAccount() {
+  const s = portfolioSummary();
+  const list = capitalMovements();
+  const sz = loadSizing();
+  const slots = sz ? sz.slots : SIZING_DEFAULTS.slots;
+  const riskPct = sz ? sz.risk_pct : SIZING_DEFAULTS.risk_pct;
+  // No movements yet but a saved sizing capital (a DB-less browser, a backup
+  // not yet migrated): that amount is the net until ensureCapital() records it.
+  const net = list.length ? netCentsOf(list) : (sz ? sz.capital * 100 : 0);
+  return Object.assign({
+    set: list.length > 0 || net > 0,
+    count: list.length,
+    slots, riskPct,
+    openCount: s.open_positions,
+    realizedCents: s.realized_net,
+    unrealizedCents: s.unrealized_book,
+  }, capitalMath({
+    netCents: net, realizedCents: s.realized_net, unrealizedCents: s.unrealized_book,
+    investedCents: s.invested_cost, slots, riskPct,
+  }));
+}
+
+// kind: "set" (first deposit), "add" or "reduce". ctx: {list, today, equityCents,
+// investedCents}. `warn` is set when the movement is allowed but leaves the
+// equity below what is invested.
+function validateMovement(input, ctx) {
+  const v = input || {};
+  const c = ctx || {};
+  const list = c.list || [];
+  const errs = {};
+  const str = (x) => (x === null || x === undefined ? "" : String(x)).replace(/,/g, "").trim();
+  const amtRaw = str(v.amount);
+  let amount = null;
+  if (!/^\d{1,10}$/.test(amtRaw)) errs.amount = "請填整數金額（新台幣元）";
+  else {
+    amount = Number(amtRaw);
+    if (amount <= 0) errs.amount = "金額需大於 0";
+    else if (amount > CAPITAL_LIMIT) errs.amount = "單筆金額不可超過 100,000,000 元";
+  }
+  const net = netCentsOf(list);
+  const kind = v.kind;
+  if (kind !== "set" && kind !== "add" && kind !== "reduce") errs.amount = "動作不明";
+  else if (amount !== null && !errs.amount) {
+    if (kind === "set") {
+      if (list.length) errs.amount = "已經設定過，請用「增加投入」或「減少投入」";
+      else if (amount < CAPITAL_MIN_SET) errs.amount = "預計投入至少 10,000 元";
+    } else if (kind === "add") {
+      if (net + amount * 100 > CAPITAL_LIMIT * 100) errs.amount = "淨投入合計不可超過 100,000,000 元";
+    } else if (amount * 100 > net) {
+      errs.amount = `減少金額超過目前淨投入（NT$${fmtCents(net)}）`;
+    }
+  }
+  const date = str(v.date);
+  if (!isRealDate(date)) errs.date = "日期格式需為 YYYY-MM-DD";
+  else if (c.today && date > c.today) errs.date = "日期不可晚於今天";
+  const note = v.note === null || v.note === undefined ? "" : String(v.note).trim();
+  if (note.length > CAPITAL_NOTE_MAX) errs.note = `備註最多 ${CAPITAL_NOTE_MAX} 字`;
+  if (Object.keys(errs).length) return { ok: false, errs };
+  const signed = (kind === "reduce" ? -amount : amount) * 100;
+  let warn = "";
+  if (kind === "reduce" && c.equityCents !== undefined && c.investedCents !== undefined &&
+      c.equityCents - amount * 100 < c.investedCents) {
+    warn = `減少後帳戶權益 ${ntd(c.equityCents - amount * 100)} 會低於已投入的 NT$${fmtCents(c.investedCents)}，` +
+      `可用資金變成負的 NT$${fmtCents(Math.abs(c.equityCents - amount * 100 - c.investedCents))}。持倉不會被動到，但之後買不起新的部位。`;
+  }
+  return { ok: true, value: { date, amount_cents: signed, note }, warn };
+}
+
+function validateSlotsRisk(input) {
+  const v = validateSizing({ capital: String(CAPITAL_MIN_SET), slots: (input || {}).slots, risk_pct: (input || {}).risk_pct });
+  if (v.ok) return { ok: true, value: { slots: v.value.slots, risk_pct: v.value.risk_pct } };
+  const errs = {};
+  for (const k of ["slots", "risk_pct"]) if (v.errs[k]) errs[k] = v.errs[k];
+  return { ok: false, errs };
+}
+
+function openCapitalForm(kind) {
+  const acc = capitalAccount();
+  const today = taipeiDate(new Date());
+  const title = { set: "設定預計投入金額", add: "增加投入", reduce: "減少投入" }[kind] || "投入資金";
+  const sz = loadSizing();
+  let body = `<div class="hint">${esc(SIZING_CAPTION)}。只存在這支手機，會跟著「匯出備份」一起帶走，不會上傳。</div>`;
+  if (kind !== "set") {
+    body += `<div class="plan">目前淨投入 NT$${esc(fmtCents(acc.netCents))}｜帳戶權益 ${esc(ntd(acc.equityCents))}｜` +
+      `已投入 NT$${esc(fmtCents(acc.investedCents))}｜可用資金 ${esc(ntd(acc.availableCents))}</div>`;
+  }
+  body += field("amount", kind === "reduce" ? "減少金額（新台幣元，填正整數）"
+      : kind === "add" ? "增加金額（新台幣元，填正整數）" : "預計投入金額（新台幣元）", "",
+    { inputmode: "numeric", hint: kind === "set" ? "整數，10,000～100,000,000" : "正整數，單筆最多 100,000,000" }) +
+    field("date", "日期", today, { type: "date", inputmode: "numeric" }) +
+    field("note", "備註（選填）", kind === "set" ? "初始投入" : "", { hint: `最多 ${CAPITAL_NOTE_MAX} 字` });
+  if (kind === "set") {
+    body += field("slots", "格數（同時最多持有幾檔）", sz ? sz.slots : SIZING_DEFAULTS.slots,
+        { inputmode: "numeric", hint: "1～20，預設 8；建議 5～8" }) +
+      field("risk_pct", "單筆觸停損時最多虧損帳戶權益的 %", sz ? sz.risk_pct : SIZING_DEFAULTS.risk_pct,
+        { inputmode: "decimal", hint: "0.1～5，預設 1" }) +
+      `<details class="more"><summary>說明：格數怎麼選</summary><div class="plan">${esc(SLOT_GUIDANCE)}</div></details>`;
+  }
+  body += `<details class="more"><summary>說明：這些數字怎麼算</summary><div class="plan">${
+    esc(Object.values(CAPITAL_TEXT).join("。\n"))}。</div></details>`;
+  openModal(title, body, { submit: "cap-save", submitLabel: "儲存", submitData: { kind } });
+}
+
+async function saveCapitalForm(kind) {
+  const modal = $("#modal");
+  const f = readForm(modal);
+  const acc = capitalAccount();
+  const list = capitalMovements();
+  const chk = validateMovement({ kind, amount: f.amount, date: f.date, note: f.note },
+    { list, today: taipeiDate(new Date()), equityCents: acc.equityCents, investedCents: acc.investedCents });
+  let errs = chk.ok ? {} : Object.assign({}, chk.errs);
+  let sr = null;
+  if (kind === "set") {
+    sr = validateSlotsRisk(f);
+    if (!sr.ok) errs = Object.assign(errs, sr.errs);
+  }
+  if (Object.keys(errs).length) {
+    showErrors(modal, errs);
+    toast("輸入有誤，未儲存");
+    return;
+  }
+  if (chk.warn && !confirm(`${chk.warn}\n\n仍要儲存嗎？`)) return;
+  const mv = Object.assign({ id: newMovementId() }, chk.value, { created_at: nowStamp() });
+  if (kind === "set") saveSizing({ capital: 0, slots: sr.value.slots, risk_pct: sr.value.risk_pct });
+  const kept = await commitMovements(list.concat([mv]));
+  closeModal();
+  toast(kept ? { set: "已設定預計投入金額", add: "已增加投入", reduce: "已減少投入" }[kind]
+             : "已套用；這個瀏覽器無法永久保存，下次開啟需重設");
+  render();
+}
+
+function openCapitalLog() {
+  const list = capitalMovements();
+  const net = netCentsOf(list);
+  const rows = sortMovements(list).reverse().map((m) =>
+    `<div class="exe"><div class="exe-h"><b>${esc(m.date)}</b>` +
+    `<span class="${m.amount_cents > 0 ? "pos" : "neg"}">${m.amount_cents > 0 ? "增加" : "減少"} NT$${esc(fmtCents(Math.abs(m.amount_cents)))}</span>` +
+    `${btn("cap-del", "刪除", "danger", { id: m.id })}</div>` +
+    `${m.note ? `<div class="hint">${esc(m.note)}</div>` : ""}</div>`).join("");
+  openModal("投入紀錄",
+    `<div class="plan">共 ${list.length} 筆，淨投入 NT$${esc(fmtCents(net))}。刪除一筆會改變淨投入與每格資金，請確認後再刪。</div>` +
+    (rows || `<div class="empty-inline">還沒有任何投入紀錄。</div>`) +
+    `<div class="btns">${btn("cap-add", "增加投入", "")}${btn("cap-reduce", "減少投入", "")}</div>`, {});
+}
+
+async function deleteMovement(id) {
+  const list = capitalMovements();
+  const m = list.find((x) => x.id === id);
+  if (!m) { toast("找不到這筆紀錄"); return; }
+  const rest = list.filter((x) => x.id !== id);
+  const net = netCentsOf(rest);
+  if (net < 0) {
+    toast(`不能刪除：刪掉這筆後淨投入會變成負的（${ntd(net)}）。請先刪除後來的「減少」紀錄。`);
+    return;
+  }
+  const acc = capitalAccount();
+  const equityAfter = net + acc.realizedCents;
+  let msg = `刪除 ${m.date} 的「${m.amount_cents > 0 ? "增加" : "減少"} NT$${fmtCents(Math.abs(m.amount_cents))}」？\n\n` +
+    `淨投入會從 ${ntd(acc.netCents)} 變成 ${ntd(net)}。`;
+  if (equityAfter < acc.investedCents) {
+    msg += `\n\n注意：刪除後帳戶權益會低於已投入，可用資金變成負的。`;
+  }
+  if (!confirm(msg)) return;
+  await commitMovements(rest);
+  toast("已刪除這筆投入紀錄");
+  render();
+  openCapitalLog();
 }
 
 // --- order guide (P1-4) ------------------------------------------------------
@@ -4470,21 +4945,23 @@ function renderPicks() {
   const ref = viewRows(g.ref);
   const shown = buy.length + hold.length + ref.length;
 
+  // 2026-12-09: the board filter, the search box and the sort share ONE row
   const controls = `
-    <div class="controls">
+    <div class="ctrl-row">
       <div class="chips">${["ALL", "OTC", "TSE"].map((k) =>
         `<button type="button" class="chip ${STATE.market === k ? "on" : ""}" data-act="market" data-market="${k}">${k === "ALL" ? "全部" : k}</button>`).join("")}</div>
-      <select class="sort" data-act="sort">${SORTS.map(([label], i) =>
+      <input id="search" class="search" type="search" placeholder="搜尋" aria-label="搜尋代號或名稱" value="${esc(STATE.query)}" data-act="search" />
+      <select class="sort" data-act="sort" aria-label="排序">${SORTS.map(([label], i) =>
         `<option value="${i}"${i === STATE.sortIndex ? " selected" : ""}>${esc(label)}</option>`).join("")}</select>
-      <span class="count">${shown} 檔</span>
-    </div>
-    <input id="search" class="search" type="search" placeholder="搜尋代號 / 名稱" value="${esc(STATE.query)}" data-act="search" />`;
+    </div>`;
 
-  const banner = listStampHtml() +
-    `<div class="funnel">${esc(picksSummaryText(g))}</div>` +
+  const banner = `<div class="funnel">${esc(picksSummaryText(g))}<span class="count"> · 顯示 ${shown} 檔</span></div>` +
+    listStampHtml() +
     `<div class="notice ${reg.enterOk ? "ok" : "warn"}">${esc(reg.text)}${
-      reg.asOf ? esc(` · 判定資料日 ${reg.asOf}`) : ""}</div>` +
-    `<div class="hint">買進資格由後端 Buy_Ready / Buy_Block 決定，本畫面只會把過期資料降級，不會把「不可買」改成「可買」。每張卡片的「停損（跌破先出）」是最先要盯的價位。</div>`;
+      reg.asOf ? esc(` · 判定資料日 ${reg.asOf}`) : ""}</div>`;
+  const explain = foldHtml("picks-explain", "說明",
+    `<div class="hint">買進資格由後端 Buy_Ready / Buy_Block 決定，本畫面只會把過期資料降級，不會把「不可買」改成「可買」。每張卡片的「停損（跌破先出）」是最先要盯的價位。</div>`,
+    "more", false);
 
   const ai = aiReportView(STATE.market);
   const aiHtml = `<details class="strategy dim"><summary>AI 報告${ai.key === "ALL" ? "" : "（" + esc(ai.key) + "）"}${
@@ -4506,14 +4983,14 @@ function renderPicks() {
   const refOpen = STATE.refOpen || forced;
 
   document.getElementById("page-picks").innerHTML =
-    banner + aiHtml + controls +
+    banner + controls +
     `<section class="sec" data-group="buy"><h2>今日可買 ${buy.length}</h2>${buyHtml}</section>` +
     `<section class="sec" data-group="hold"><h2>模擬持有中（今天動作） ${hold.length}</h2>${holdHtml}</section>` +
     `<details class="grp" data-group="ref"${refOpen ? " open" : ""}${forced ? " data-forced" : ""}>` +
       `<summary>參考（上市、不可買，${ref.length} 檔）</summary>` +
       `<div class="hint">規則只買上櫃前 ${N_ENTER_UI} 名且過 CORE+ 的新訊號；這裡是名單上其他的股票，每張卡片附不成立原因。</div>` +
       (ref.length ? ref.map((r) => pickCard(r, "ref")).join("") : `<div class="empty-inline">沒有其他候選。</div>`) +
-    `</details>`;
+    `</details>` + explain + aiHtml;
 
   const box = document.getElementById("search");
   if (box) {
@@ -4787,11 +5264,16 @@ function pickCard(r, group) {
   const holdChip = grp === "hold" && HOLD_TEXT[st] && !stale
     ? `<span class="verdict held">${esc(HOLD_TEXT[st])}</span>` : "";
 
+  const firstKv = initial !== null
+    ? kv("首日建議價", esc(fmtPrice(initial)), "gold", `固定 · ${esc(String(r.Recommended_On || "").slice(0, 10) || "首次建議日未提供")}`)
+    : kv("首日建議價", "-", "", "後端尚未提供固定首日價");
+  // the three numbers that matter, without their footnotes (the footnotes are
+  // in 明細 below, on the full rows)
+  const keyRow = `<div class="keys">${kvBrief(firstKv)}${kvBrief(stopKv)}${kvBrief(targetKv)}</div>`;
+
   const grid =
     kv("最新收盤價", esc(fmtPrice(close)), "", dataDate ? `資料日 ${dataDate}` : "") +
-    (initial !== null
-      ? kv("首日建議價", esc(fmtPrice(initial)), "gold", `固定 · ${esc(String(r.Recommended_On || "").slice(0, 10) || "首次建議日未提供")}`)
-      : kv("首日建議價", "-", "", "後端尚未提供固定首日價")) +
+    firstKv +
     kv("最新觀察參考", esc(fmtPrice(latestRef)), "", "每次掃描重算，非新的買進指令") +
     kv("停損距離%", esc(fmt(r.Risk_Pct, 1, "%")), "", "價格到停損的距離，不是虧損機率") +
     stopKv +
@@ -4816,19 +5298,24 @@ function pickCard(r, group) {
   const refExit = grp === "ref" && !stale && !!r.Exit_Signal;
   const refHist = refExit ? staleExitHtml(r) : "";
 
-  let extra = "";
+  // `top` stays on the card face (what to do), `more` goes under 明細.
+  let top = "";
+  let more = "";
   let size = null;
   if (grp === "buy") {
     size = sizingFor(r);
-    extra = `<div class="sub-h">投資人資訊</div>${investorInfoHtml(r)}` +
+    top = suggestHtml(r, size);
+    more = `<div class="sub-h">投資人資訊</div>${investorInfoHtml(r)}` +
       `<div class="sub-h">股數與費用</div>${sizingHtml(r, size)}` +
       orderGuideHtml(r, size, rv) + nameHistoryLine(r.Stock_ID);
   } else if (grp === "hold") {
-    extra = exitGuideHtml(r) + nameHistoryLine(r.Stock_ID);
+    top = exitGuideHtml(r);
+    more = nameHistoryLine(r.Stock_ID);
   } else {
     const rn = restrictionNote(r);
-    if (rn) extra = `<div class="hint">${esc(rn)}</div>`;
+    if (rn) more = `<div class="hint">${esc(rn)}</div>`;
   }
+  const sid = String(r.Stock_ID);
 
   return `<article class="card pick ${scoreTier(r)} ${v.ok ? "state-buy" : ""}" data-sid="${esc(r.Stock_ID)}" data-group="${esc(grp)}">
     <div class="card-head">
@@ -4841,16 +5328,41 @@ function pickCard(r, group) {
     <div class="badges">${badge}${holdChip}${held ? '<span class="verdict held">已有持倉</span>' : ""}${
       r.Integrity_OK === false ? '<span class="verdict no">資料完整性未通過</span>' : ""}${
       stale || refExit ? "" : exitSignalBadge(r)}${restrictionBadge(r)}${eventBadge(r)}</div>
-    ${recLine}
+    ${top}
+    ${keyRow}
     ${prev}${refHist}
     ${held && r.Exit_Signal && !stale ? `<div class="hint">這個出場訊號算的是<b>系統假設的進場</b>（${esc(String(r.Entry_Date || "").slice(0, 10) || "進場日未知")} 開盤 ${esc(fmtPrice(cents(r.Entry_Open)))}）。你的持倉以<b>你登錄的成交價</b>另外計算，請以「持倉」頁的建議為準。</div>` : ""}
-    <div class="kv2">${grid}</div>
-    ${extra}
+    ${foldHtml("pick:" + sid + ":" + grp, "明細", `${recLine}<div class="kv2">${grid}</div>${more}`, "more", false)}
     <div class="btns">
       ${btn("buy", "登錄買入", grp === "buy" ? "primary" : "", { id: r.Stock_ID })}
       ${btn("detail", "指標詳情", "", { id: r.Stock_ID })}
     </div>
   </article>`;
+}
+
+// A kv() cell without its footnote line.
+function kvBrief(html) {
+  return String(html).replace(/<span class="kv-s">[\s\S]*?<\/span>/, "");
+}
+
+// The suggested size, on the face of a buyable card: shares and what they cost,
+// from the capital account. The reasoning is under 明細 (sizingHtml).
+function suggestHtml(r, s) {
+  if (!s) {
+    return `<div class="suggest none"><span>尚未設定資金，無法換算建議股數</span>` +
+      `${btn("cap-set", "設定預計投入金額", "primary")}</div>`;
+  }
+  if (s.shares > 0) {
+    const cost = s.shares * s.priceCents + s.buyFeeCents;
+    return `<div class="suggest"><span class="sg-n">建議股數 ${s.shares.toLocaleString("en-US")} 股</span>` +
+      `<span class="sg-s">${s.lots} 張 + ${s.odd} 股｜約 NT$${esc(fmtCents(cost))}｜${
+        s.held ? "你已持有此檔" : s.slotsFree <= 0 ? esc(`${s.sizing.slots} 格已滿`) : `可用倉位 ${s.slotsFree}/${s.sizing.slots}`}${
+        cost > s.availableCents ? `｜<span class="warn">可用資金不足</span>` : ""}</span></div>`;
+  }
+  const why = s.limit === "stop" ? "停損價不低於參考價，無法換算股數"
+    : s.limit === "price" ? `每格資金 NT$${fmtCents(s.budgetCents)} 買不起 1 股`
+    : `單筆風險上限 NT$${fmtCents(s.riskCents)} 連 1 股都不夠`;
+  return `<div class="suggest none"><span>${esc(why)}</span></div>`;
 }
 
 // --- 11.3 我的持倉 (report 7.3) ----------------------------------------------
@@ -4868,14 +5380,18 @@ function renderPositions() {
     return String(a.opened_session || "").localeCompare(String(b.opened_session || ""));
   });
 
-  const backup = `<div class="notice warn">🔒 持倉與成交只存在這支手機（IndexedDB），清除瀏覽器資料就會消失。請定期「匯出備份」。</div>
-    <div class="btns">${btn("export", "匯出備份 JSON", "")}${btn("import", "匯入備份", "")}</div>`;
+  // The long backup warning is one short line now; the export / import buttons
+  // live on 更多 (data management), one tap away.
+  const backup = `<div class="warnline">🔒 持倉只存在這支手機，請定期備份。` +
+    `<button type="button" class="linkbtn" data-act="page" data-page="research">前往「更多」備份 ›</button></div>`;
 
   const body = list.length
     ? list.map((p) => positionCard(p, pendingIds.has(p.position_id))).join("")
     : `<div class="empty-inline">尚未登錄任何持倉。到「建議」頁選一檔後按「登錄買入」，或按下方手動新增。</div>`;
 
+  const openN = list.filter((p) => p.status === "open").length;
   document.getElementById("page-positions").innerHTML =
+    `<div class="funnel">持倉 ${openN} 檔｜待處理 ${pending.length}</div>` +
     backup +
     `<div class="btns">${btn("buy", "手動新增持倉", "primary", { id: "" })}</div>` +
     body;
@@ -4956,17 +5472,26 @@ function positionCard(pos, pinned) {
     ? pctOf(m.close_price - pos.avg_cost, pos.avg_cost) : null;
   const day = priced ? m.day_pnl_gross : null;
 
+  const sub = (t) => `<span class="kv-s">${esc(t)}</span>`;
+  // 2026-12-09: three numbers on the face; today's P&L and the rest are in 明細
+  const keys = `<div class="keys">
+    <div class="kv"><span class="kv-l">累計損益（價差）</span>
+      <span class="kv-v ${signClass(cum)}">${cum === null ? "無法估值" : esc(fmtPnl(cum))}</span>
+      ${sub(cumPct === null ? "此檔無收盤價，僅已實現部分為確定值" : fmtPct(cumPct) + "（未扣未來賣出費稅）")}</div>
+    ${kv("有效停損", plan ? esc(fmtPrice(plan.stop)) : "-", "", plan ? "可直接掛單" : "")}
+    ${kv("停利目標", plan ? esc(fmtPrice(plan.target)) : "-", "gold", plan ? "條件價" : "")}
+  </div>`;
+
   const pl = `<div class="pl-row">
-    <div class="pl">
-      <span class="pl-l">累計損益（價差）</span>
-      <span class="pl-v ${signClass(cum)}">${cum === null ? "無法估值" : esc(fmtPnl(cum))}</span>
-      <span class="pl-s">${cumPct === null ? "此檔無收盤價，僅已實現部分為確定值"
-        : esc(fmtPct(cumPct)) + "（未扣未來賣出費稅）"}</span>
-    </div>
     <div class="pl">
       <span class="pl-l">今日損益</span>
       <span class="pl-v ${signClass(day)}">${day === null ? "無法估值" : esc(fmtPnl(day))}</span>
       <span class="pl-s">${m ? esc(`估值：${m.session_date} ${DATA_STATUS_TEXT[m.data_status] || ""}`) : "尚無估值"}</span>
+    </div>
+    <div class="pl">
+      <span class="pl-l">已實現淨損益</span>
+      <span class="pl-v ${signClass(pos.realized_net)}">${esc(fmtPnl(pos.realized_net))}</span>
+      <span class="pl-s">已扣實際費稅</span>
     </div>
   </div>`;
 
@@ -4989,7 +5514,6 @@ function positionCard(pos, pinned) {
          : "") +
     kv("停利目標", plan ? esc(fmtPrice(plan.target)) : "-", "gold",
        plan ? "條件價 · 已對齊升降單位" : "") +
-    kv("已實現淨損益", esc(fmtPnl(pos.realized_net)), signClass(pos.realized_net), "已扣實際費稅") +
     kv("若今日全數賣出", m && m.net_if_liquidated !== null ? esc(fmtPnl(m.net_if_liquidated)) : "-",
        m && m.net_if_liquidated !== null ? signClass(m.net_if_liquidated) : "",
        "估計值，扣掉賣出費稅");
@@ -5044,13 +5568,7 @@ function positionCard(pos, pinned) {
         : `<div class="plan alert">建議：第 ${horizon} 個交易日已到。收盤若仍站上自己的 5 日均價、或當天大盤正在回檔（${MARKET_LEG_TEXT}），就續抱（最晚第 ${STRATEGY.cap} 天），否則依策略於收盤出場；實際賣出以你的成交回報為準。</div>`)
       : `<div class="plan">${esc(holdLine)}</div>`;
 
-  return `<article class="card pos state-${stateCls}${pinned ? " pin" : ""}">
-    <div class="card-head">
-      <span class="name">${esc(pos.stock_name && pos.stock_name !== pos.stock_id ? pos.stock_name : (stockName(pos.stock_id) || pos.stock_id))}</span>
-      <span class="code">${esc(pos.stock_id)}</span>
-      <span class="state-chip ${stateCls}">${esc(stateText)}</span>
-    </div>
-    ${listed ? "" : (tracked
+  const hintTop = listed ? "" : (tracked
         ? (trackedStale()
             ? `<div class="hint warn">已不在今日名單 · 這份追蹤資料是 ${esc(trackedStale())} 那一次掃描留下的，尚未跟著今天更新</div>`
             : `<div class="hint">已不在今日名單，但仍在近期推薦追蹤中 · 法人、均線、出場計畫照常更新</div>`)
@@ -5058,20 +5576,31 @@ function positionCard(pos, pinned) {
           ? `<div class="hint">系統沒有推薦過這檔 · 仍從當日全市場掃描結果取得法人與均線資料</div>`
           : STATE.universeState === "loading"
             ? `<div class="hint">正在取得這檔的全市場資料…</div>`
-            : `<div class="hint">這檔不在當日掃描範圍內（成交值太小），只能用報價估值；停損與出場日仍照你登錄的成交價計算</div>`)}
-    ${pl}
-    <div class="kv2">${grid}</div>
-    ${trail}
-    ${marketLine}
-    ${advice}
-    ${chipAdvice(pos.stock_id)}
+            : `<div class="hint">這檔不在當日掃描範圍內（成交值太小），只能用報價估值；停損與出場日仍照你登錄的成交價計算</div>`);
+
+  // Face: header, the three numbers, tomorrow's orders, the one-line advice.
+  // Everything else (today's P&L, cost and shares, the lock status, the market
+  // line, the chip advice and the rarely used buttons) sits under 明細.
+  return `<article class="card pos state-${stateCls}${pinned ? " pin" : ""}">
+    <div class="card-head">
+      <span class="name">${esc(pos.stock_name && pos.stock_name !== pos.stock_id ? pos.stock_name : (stockName(pos.stock_id) || pos.stock_id))}</span>
+      <span class="code">${esc(pos.stock_id)}</span>
+      <span class="state-chip ${stateCls}">${esc(stateText)}</span>
+    </div>
+    ${hintTop}
+    ${keys}
     ${tomorrowOrders(pos, plan, dayIdx, horizon)}
+    ${advice}
+    ${foldHtml("pos:" + pos.position_id, "明細",
+      `${pl}<div class="kv2">${grid}</div>${trail}${marketLine}${chipAdvice(pos.stock_id)}
+      <div class="btns">
+        ${btn("execs", "補登／更正成交", "", { pos: pos.position_id })}
+        ${btn("cycle", `${horizon}日明細`, "", { pos: pos.position_id })}
+        ${pos.open_shares === 0 ? btn("archive", "封存已結束紀錄", "", { pos: pos.position_id }) : ""}
+        ${btn("pos-delete", "刪除這筆紀錄", "danger", { pos: pos.position_id })}
+      </div>`, "more", false)}
     <div class="btns">
       ${btn("sell", "登錄賣出", "primary", { pos: pos.position_id })}
-      ${btn("execs", "補登／更正成交", "", { pos: pos.position_id })}
-      ${btn("cycle", `${horizon}日明細`, "", { pos: pos.position_id })}
-      ${pos.open_shares === 0 ? btn("archive", "封存已結束紀錄", "", { pos: pos.position_id }) : ""}
-      ${btn("pos-delete", "刪除這筆紀錄", "danger", { pos: pos.position_id })}
     </div>
   </article>`;
 }
@@ -5298,12 +5827,37 @@ function disciplineHtml() {
 
   return `<div class="sec" data-disc="1"><h2>執行紀律：規則，還是我的執行？</h2>
     ${tbl}${cmpLine}${flagHtml}${missedHtml}
-    <div class="hint">規則內＝第一筆買進落在這檔可買建議的進場窗口（訊號後的第一個交易日，到該建議的有效期限）；手機只讀後端的建議紀錄，不自己判定訊號。
+    ${foldHtml("disc-note", "說明：怎麼判定規則內外", `<div class="hint">規則內＝第一筆買進落在這檔可買建議的進場窗口（訊號後的第一個交易日，到該建議的有效期限）；手機只讀後端的建議紀錄，不自己判定訊號。
       離線稽核 tools/ledger_audit.py 容許訊號後 5 個交易日內買進都算，所以兩邊對「晚買」的判定可能不同。
       比規則的重放只用收盤與當日區間、沒有開盤價：跳空穿過價位時以價位計，後期收下的價格算不出來（不判「賣太早」）；
       只涵蓋成交日在最近 30 個交易日內的部位，更早的顯示為空。${unver ? `有 ${unver} 筆成交因此沒核對過價格區間。` : ""}
-      持有天數超過第 ${STRATEGY.cap} 天的判定不需要重放。${STATE.recsState === "ready" ? "" : "建議紀錄尚未讀到時，規則內外會顯示為無法判定。"}</div>
+      持有天數超過第 ${STRATEGY.cap} 天的判定不需要重放。${STATE.recsState === "ready" ? "" : "建議紀錄尚未讀到時，規則內外會顯示為無法判定。"}</div>`, "more", false)}
   </div>`;
+}
+
+// The account first: what went in, what it is worth on the books, what it made.
+function accountSectionHtml(s) {
+  const a = capitalAccount();
+  if (!a.set) {
+    return `<div class="sec"><h2>帳戶</h2><div class="card cap unset"><b>還沒有設定預計投入金額</b>
+      <div class="hint">設定後這裡會顯示淨投入、帳戶權益與帳戶報酬率。</div>
+      <div class="btns">${btn("cap-set", "設定預計投入金額", "primary")}</div></div></div>`;
+  }
+  const moves = sortMovements(capitalMovements()).reverse();
+  const recent = moves.slice(0, 5).map((m) =>
+    `<tr><td>${esc(m.date)}</td><td class="${m.amount_cents > 0 ? "pos" : "neg"}">${m.amount_cents > 0 ? "增加" : "減少"} ${esc(fmtCents(Math.abs(m.amount_cents)))}</td>` +
+    `<td>${esc(m.note || "")}</td></tr>`).join("");
+  return `<div class="sec"><h2>帳戶</h2><div class="card cap">
+    <div class="kv2">
+      ${kv("淨投入", "NT$ " + esc(fmtCents(a.netCents)), "", "增加減去減少的加總")}
+      ${kv("帳戶權益", esc(ntd(a.equityCents, true)), "", "淨投入＋已實現淨損益")}
+      ${kv("總損益（帳面）", esc(fmtPnl(s.total_book)), signClass(s.total_book), "已實現＋未實現帳面損益")}
+      ${kv("帳戶報酬率", a.returnPct === null ? "-" : esc(fmtPct(a.returnPct)), signClass(a.pnlCents), "簡單比率，非時間加權")}
+    </div>
+    ${recent ? `<div class="sec-title">投入紀錄（最近 ${Math.min(5, moves.length)} 筆，共 ${moves.length} 筆）</div>
+      <table class="tbl"><tbody>${recent}</tbody></table>` : ""}
+    <div class="btns">${btn("cap-add", "增加投入", "")}${btn("cap-reduce", "減少投入", "")}${btn("cap-log", "全部紀錄", "")}</div>
+  </div></div>`;
 }
 
 function renderPerf() {
@@ -5351,6 +5905,7 @@ function renderPerf() {
 
   ensureRecs();
   document.getElementById("page-perf").innerHTML =
+    accountSectionHtml(s) +
     disciplineHtml() +
     systemRecordHtml() +
     recordsSectionHtml() +
@@ -5360,9 +5915,9 @@ function renderPerf() {
     `<div class="hint">封存只是把紀錄移出持倉清單，金額仍計入帳戶總額。按「更正」可以修改成交價、股數、日期，或撤銷誤登；舊版本一律保留。更正後若又有持股，這筆會自動移回「持倉」。</div></div>` +
     (voided.length ? `<div class="sec"><h2>已撤銷（誤登）</h2><div class="hint">資料保留、不計入損益：${
       esc(voided.map((p) => p.stock_id).join("、"))}</div></div>` : "") +
-    `<div class="sec"><h2>建議 vs 實際</h2><div class="hint">
+    `<div class="sec"><h2>建議 vs 實際</h2>${foldHtml("vs-note", "說明", `<div class="hint">
       「相對首日建議」用固定的 Initial_Buy_Price 當分母，「相對實際成本」用你的移動加權平均成本。
-      兩個數字都可能是對的，但不能共用同一個標題（報告 6.2）。</div></div>`;
+      兩個數字都可能是對的，但不能共用同一個標題（報告 6.2）。</div>`, "more", false)}</div>`;
 }
 
 // --- 11.4 雲端更新（workflow_dispatch）-----------------------------------------
@@ -5584,9 +6139,9 @@ function refreshBlockHtml() {
       ? `<button type="button" class="btn primary" disabled>更新中…</button>`
       : btn("cloud-refresh", "立即更新", "primary")}${
       REFRESH.hasToken ? btn("token-clear", "刪除金鑰", "") : btn("token-set", "進階：設定金鑰", "")}</div>
-    <div class="hint">${REFRESH.hasToken
+    ${foldHtml("refresh-note", "說明", `<div class="hint">${REFRESH.hasToken
       ? `自動更新：開啟 App 時若資料落後，會自動觸發雲端掃描（每個交易日最多 ${AUTO_MAX_PER_SESSION} 次，間隔至少 90 分鐘）。`
-      : "每個交易日 15:00 起雲端自動掃描並自我檢測（scan-timer），不需要電腦、不需要金鑰。想提前手動重掃：按「立即更新」會開啟 GitHub 的 Run workflow 頁，用手機上的 GitHub 登入按一下即可；只有想在 App 內一鍵觸發、自動輪詢時才需要設定金鑰。"}</div>
+      : "每個交易日 15:00 起雲端自動掃描並自我檢測（scan-timer），不需要電腦、不需要金鑰。想提前手動重掃：按「立即更新」會開啟 GitHub 的 Run workflow 頁，用手機上的 GitHub 登入按一下即可；只有想在 App 內一鍵觸發、自動輪詢時才需要設定金鑰。"}</div>`, "more", false)}
   </div>`;
 }
 
@@ -5664,8 +6219,31 @@ function renderResearch() {
     ["隔日籌碼動作", "目前一律空白：2026-09-21 用 562 筆交易實測，照法人買賣超決定隔天賣出或加碼，勝率反而從 67.1% 掉到 47.4%。原因是訊號全在隔日跳空裡（對隔日收盤相關 +0.041、對隔日開盤後那段只有 -0.003），而你最快只能在隔日開盤成交。籌碼因此只當確認欄位"],
   ].map(([k, v]) => drow(k, esc(v))).join("");
 
-  document.getElementById("page-research").innerHTML =
-    refreshBlockHtml() +
+  // 更多 (was 研究): update, capital, backup, then the data-status and strategy
+  // material folded away. Order: what you do here first, what you read last.
+  const acc = capitalAccount();
+  const capitalSec = `<div class="sec"><h2>資金與格數</h2>` +
+    (acc.set
+      ? drow("淨投入", "NT$ " + esc(fmtCents(acc.netCents))) +
+        drow("帳戶權益", esc(ntd(acc.equityCents, true))) +
+        drow("已投入／可用資金", `NT$ ${esc(fmtCents(acc.investedCents))} ／ ${esc(ntd(acc.availableCents, true))}`) +
+        drow("格數／單筆風險", `${acc.slots} 格 ／ ${esc(String(acc.riskPct))}%`) +
+        `<div class="btns">${btn("cap-add", "增加投入", "primary")}${btn("cap-reduce", "減少投入", "")}${btn("cap-log", "投入紀錄", "")}</div>` +
+        `<div class="btns">${btn("sizing", "格數與風險設定", "")}</div>`
+      : `<div class="hint">尚未設定預計投入金額（換算建議股數、算可用資金與報酬率都要用）。</div>` +
+        `<div class="btns">${btn("cap-set", "設定預計投入金額", "primary")}${btn("sizing", "格數與風險設定", "")}</div>`) +
+    (CAPITAL_DROPPED ? `<div class="notice warn">有 ${CAPITAL_DROPPED} 筆投入紀錄格式錯誤，已略過未計入。</div>` : "") +
+    `<div class="hint">${esc(SIZING_CAPTION)}。</div>` +
+    `</div>`;
+
+  const backupSec = `<div class="sec"><h2>備份與費率</h2>
+      <div class="hint">持倉與成交、投入紀錄只存在本機瀏覽器，換手機或清除資料都會消失。備份檔是明文，不含更新金鑰。</div>
+      <div class="btns">${btn("export", "匯出備份 JSON", "primary")}${btn("import", "匯入備份", "")}</div>
+      <div class="hint">費率設定：${esc(schedule(STATE.settings.fee_schedule).label)}</div>
+      <div class="btns">${btn("fees", "切換費率版本", "")}</div>
+    </div>`;
+
+  const statusSecs =
     `<div class="sec"><h2>資料狀態</h2>` +
       drow("模式", esc(m.mode || "未知")) +
       drow("策略版本", esc(m.strategy_version || "未提供")) +
@@ -5690,18 +6268,19 @@ function renderResearch() {
     `<div class="sec"><h2>交易日曆</h2>${calBlock}</div>` +
     `<div class="sec"><h2>掃描品質欄位</h2>${quality}</div>` +
     `<div class="sec"><h2>欄位自我檢測（雲端）</h2>${checksBlock}</div>` +
-    `<div class="sec"><h2>自我檢查</h2>${testBlock}</div>` +
-    `<div class="sec"><h2>資料管理</h2>
-      <div class="hint">持倉資料只存在本機瀏覽器，換手機或清除資料都會消失。</div>
-      <div class="btns">${btn("export", "匯出備份 JSON", "primary")}${btn("import", "匯入備份", "")}</div>
-      <div class="hint">費率設定：${esc(schedule(STATE.settings.fee_schedule).label)}</div>
-      <div class="btns">${btn("fees", "切換費率版本", "")}</div>
-      <div class="hint">資金設定（換算建議股數用）：${esc(sizingSummaryText())}</div>
-      <div class="btns">${btn("sizing", "資金與格數設定", "")}</div>
-    </div>` +
+    `<div class="sec"><h2>自我檢查</h2>${testBlock}</div>`;
+
+  const notesSecs =
     `<div class="sec"><h2>欄位含義（報告第 8 節）</h2>${glossary}</div>` +
     strategyCardHtml() +
     `<div class="sec"><h2>免責</h2><div class="hint">所有分數與價位都是規則計算結果，不是報酬保證。「隔日開盤進場」是計畫，實際成交依券商回報；集合競價只接受限價委託，不保證以開盤價成交。</div></div>`;
+
+  document.getElementById("page-research").innerHTML =
+    refreshBlockHtml() +
+    capitalSec +
+    backupSec +
+    foldHtml("more-status", "資料狀態（自我檢測、交易日曆、品質欄位）", statusSecs, "grp2", false) +
+    foldHtml("more-notes", "策略與名詞說明", notesSecs, "grp2", false);
 }
 
 /* ============================================================================
@@ -6321,8 +6900,22 @@ async function runImport() {
     }
   }
   const sizingRow = (data.meta || []).find((m) => m && m.key === SIZING_META);
-  const importedSizing = sizingRow ? sizingFromMeta(sizingRow.value) : null;
+  const importedSizing = sizingRow
+    ? (sizingFromMeta(sizingRow.value) || sizingParamsFromMeta(sizingRow.value)) : null;
   if (sizingRow && !importedSizing) { err.textContent = "備份裡的資金設定格式錯誤（資金、格數或風險 % 超出範圍）"; return; }
+  // The capital movements are checked as strictly as the sizing row: one bad
+  // movement rejects the file, nothing is dropped silently. A backup written
+  // before the capital account has no such row, and that is fine: ensureCapital
+  // below turns its sizing capital into the 初始投入 movement.
+  const capRow = (data.meta || []).find((m) => m && m.key === CAPITAL_META);
+  let importedCap = null;
+  if (capRow) {
+    importedCap = movementsFromMeta(capRow.value);
+    if (!importedCap || importedCap.dropped) {
+      err.textContent = "備份裡的投入紀錄格式錯誤（日期、金額或編號不符）";
+      return;
+    }
+  }
   await dbPutMany("positions", data.positions);
   await dbPutMany("executions", data.executions || []);
   for (const m of (data.meta || [])) {
@@ -6332,6 +6925,8 @@ async function runImport() {
     SIZING_MEM = importedSizing;
     try { localStorage.setItem(SIZING_KEY, JSON.stringify(importedSizing)); } catch (e) { /* memory + DB */ }
   }
+  if (importedCap) await saveCapital(importedCap.list);   // normalised, memory + DB + mirror
+  await ensureCapital();
   closeModal();
   toast(`已匯入 ${data.positions.length} 筆持倉`);
   await load();
@@ -6420,6 +7015,12 @@ document.addEventListener("click", async (ev) => {
     if (act === "fees") { await toggleFees(); return; }
     if (act === "sizing") { openSizingForm(); return; }
     if (act === "sizing-save") { saveSizingForm(); return; }
+    if (act === "cap-set") { openCapitalForm("set"); return; }
+    if (act === "cap-add") { openCapitalForm("add"); return; }
+    if (act === "cap-reduce") { openCapitalForm("reduce"); return; }
+    if (act === "cap-log") { openCapitalLog(); return; }
+    if (act === "cap-save") { await saveCapitalForm(d.kind); return; }
+    if (act === "cap-del") { await deleteMovement(d.id); return; }
     if (act === "cloud-refresh") { await cloudRefresh(true); return; }
     if (act === "token-set") { openTokenForm(); return; }
     if (act === "token-save") { await saveToken(); return; }
@@ -6524,6 +7125,8 @@ document.addEventListener("toggle", (ev) => {
     STATE.orderOpen[el.getAttribute("data-order")] = el.open;
   } else if (el.matches("details[data-trec]")) {
     STATE.recOpen[el.getAttribute("data-trec")] = el.open;
+  } else if (el.matches("details[data-fold]")) {
+    STATE.fold[el.getAttribute("data-fold")] = el.open;
   }
 }, true);
 
@@ -6585,12 +7188,18 @@ async function boot() {
   try {
     await openDB();
     STATE.settings = Object.assign(STATE.settings, await metaGet("settings", {}));
-    const sz = sizingFromMeta(await metaGet(SIZING_META, null));
+    // strict reader first; the lenient one keeps slots and risk % when the
+    // capital mirror is below the old 10,000 floor (net reduced, or all deleted)
+    const sz = sizingFromMeta(await metaGet(SIZING_META, null)) ||
+      sizingParamsFromMeta(await metaGet(SIZING_META, null));
     if (sz) SIZING_MEM = sz;
+    const cap = movementsFromMeta(await metaGet(CAPITAL_META, null));
+    if (cap) { CAPITAL_MEM = cap.list; CAPITAL_DROPPED = cap.dropped; }
     REFRESH.hasToken = !!(await metaGet(GH_TOKEN_KEY, ""));
     await loadLedger();
     const migrated = await migrateLegacy();
     if (migrated) toast(`已從舊版匯入 ${migrated} 筆持倉，請補登股數`);
+    await ensureCapital();      // the saved sizing capital becomes 初始投入, once
   } catch (e) {
     // A private-mode browser can refuse IndexedDB entirely. The market pages
     // must still work; only the ledger is unavailable.
@@ -6645,4 +7254,9 @@ window.YT = {
   rangeFor, fillRangeCheck, rangeMessage, recRecordsFor, signalCheck, signalMessage,
   executionGate, ensureRecsLoaded, firstBuyOf, validateExecution, addExecution,
   buildCalendar, ruleWalk, cycleFill, sessionBars, disciplineRows, disciplineSplit, missedSignals, disciplineHtml,
+  // 2026-12-09 capital account (tests/capital_probe.js)
+  validateMovement, validateSlotsRisk, capitalMath, capitalAccount, capitalMovements, netCentsOf,
+  movementsFromMeta, movementsToMeta, commitMovements, ensureCapital, saveCapital, deleteMovement,
+  sizingParamsFromMeta, normSizing, exportBackup, runImport, mirrorSizing, cleanMovement,
+  saveCapitalForm, openCapitalForm, openCapitalLog, CAPITAL_META, CAPITAL_TEXT, boot, openDB,
 };
