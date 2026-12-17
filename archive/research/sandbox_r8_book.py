@@ -151,10 +151,37 @@ def _dd(x):
 
 
 # ================================================================== engine
-def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None):
-    """One daily run. T = trade_table(...). Returns a dict (see bottom)."""
+def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None,
+              evict=None, same_open_reuse=False, floor=None):
+    """One daily run. T = trade_table(...). Returns a dict (see bottom).
+
+    Round 9 hooks (BACKTEST_LOG section S); every default leaves the numbers of
+    rounds 1-8 bit-identical (command `parity`, tests/test_round9_*.py):
+      T["order_close"]  {session: [row, ...]} entries decided at the CLOSE of
+                        that session, after the day's open entries and before
+                        the day's close exits (sized by the equity at that
+                        session's open); a close entry that finds no free slot
+                        or a held name is silently dropped;
+      T["fallback"]     {open row: close row}: the open row is skipped silently
+                        when its close row was taken, otherwise it is an
+                        ordinary open entry;
+      evict             object with .choose(open_, s, T) -> (index into open_,
+                        sell return %) or None; used only when every slot is
+                        full and the name is not held (round 9, R9-2);
+      same_open_reuse   every exit due on session s is settled BEFORE that
+                        session's open entries (S-base diagnostic);
+      floor             dict(capital, rate, min_fee): a minimum brokerage fee
+                        per order, the sandbox_r4_p24.run_book formula.
+    """
     es, xs, ret, sid = T["es"], T["xs"], T["ret"], T["sid"]
     order = T["order"]
+    order_close = T.get("order_close")
+    fallback = T.get("fallback")
+    taken_set = set()
+    evicted = {}
+    ev_log = []
+    n_events = 0
+    rets_eff = []
     s0, s1 = span if span is not None else T["span"]
     L = s1 - s0 + 1
     cash, units, reserve, osum, slcost = 1.0, 0.0, 0.0, 0.0, 0.0
@@ -173,6 +200,17 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
         e_o, e_c, e_gp, e_buy, e_sell, e_park = etf.o, etf.c, etf.gp, etf.buy, etf.sell, etf.park
     for s in range(s0, s1 + 1):
         # ------------------------------------------------------------ open
+        if same_open_reuse and open_:
+            still = []
+            for po in open_:
+                if po[0] <= s:
+                    cash += po[2] * (1.0 + po[1] / 100.0)
+                    osum -= po[2]
+                else:
+                    still.append(po)
+            open_ = still
+            if not open_:
+                osum = 0.0
         if etf is not None and units > 0.0:
             eq0 = cash + osum + slcost + units * e_c[s - 1] * e_sell
         else:
@@ -193,9 +231,28 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
         if lst:
             size = eq0 / slots
             for i in lst:
+                if fallback is not None:
+                    ci = fallback.get(i)
+                    if ci is not None and ci in taken_set:
+                        continue
                 if len(open_) >= slots:
-                    skip_slot += 1
-                    continue
+                    held_full = per_name and any(po[3] == sid[i] for po in open_)
+                    if not held_full:
+                        n_events += 1
+                    pick = None
+                    if evict is not None and not held_full:
+                        pick = evict.choose(open_, s, T)
+                    if pick is None:
+                        skip_slot += 1
+                        continue
+                    k_out, ret_out = pick
+                    po = open_.pop(k_out)
+                    cash += po[2] * (1.0 + ret_out / 100.0)
+                    osum -= po[2]
+                    if not open_:
+                        osum = 0.0
+                    evicted[po[4]] = s
+                    ev_log.append(dict(out=po[4], inn=i, s=s, size=po[2], ret_out=ret_out))
                 if per_name:
                     held = False
                     for po in open_:
@@ -221,8 +278,16 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
                         units -= u_need
                 cash -= size
                 osum += size
-                open_.append([xs[i], ret[i], size, sid[i]])
+                r_i = ret[i]
+                if floor is not None:
+                    notional = floor["capital"] * size
+                    xb = max(0.0, floor["min_fee"] - floor["rate"] * notional)
+                    xq = max(0.0, floor["min_fee"] - floor["rate"] * notional * (1.0 + r_i / 100.0))
+                    r_i = r_i - 100.0 * (xb + xq) / notional
+                open_.append([xs[i], r_i, size, sid[i], i])
                 taken.append(i)
+                taken_set.add(i)
+                rets_eff.append(r_i)
                 sizes.append(size)
         if etf is not None:
             if e_gp[s]:
@@ -255,6 +320,29 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
                     sold += units * e_o[s] * e_sell
                     units = 0.0
                 reserve = 0.0
+        # ------------------------------------------- close entries (round 9)
+        if order_close:
+            lc = order_close.get(s)
+            if lc:
+                size = eq0 / slots
+                for i in lc:
+                    if len(open_) >= slots:
+                        continue
+                    if per_name and any(po[3] == sid[i] for po in open_):
+                        continue
+                    cash -= size
+                    osum += size
+                    r_i = ret[i]
+                    if floor is not None:
+                        notional = floor["capital"] * size
+                        xb = max(0.0, floor["min_fee"] - floor["rate"] * notional)
+                        xq = max(0.0, floor["min_fee"] - floor["rate"] * notional * (1.0 + r_i / 100.0))
+                        r_i = r_i - 100.0 * (xb + xq) / notional
+                    open_.append([xs[i], r_i, size, sid[i], i])
+                    taken.append(i)
+                    taken_set.add(i)
+                    rets_eff.append(r_i)
+                    sizes.append(size)
         # ----------------------------------------------------------- close
         if open_:
             still = []
@@ -290,8 +378,22 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
     unreal = np.zeros(L)
     if len(tk):
         labs = T["lab"][tk]
-        ss = np.concatenate([T["mtm_s"][l] for l in labs]) - s0
-        ww = np.concatenate([T["mtm_u"][l] * (sz / 100.0) for l, sz in zip(labs, sizes)])
+        if evicted:
+            # an evicted position is marked only up to the close before the sale
+            parts_s, parts_w = [], []
+            for i_row, l, sz in zip(tk, labs, sizes):
+                ms_l, mu_l = T["mtm_s"][l], T["mtm_u"][l]
+                cut = evicted.get(int(i_row))
+                if cut is not None:
+                    keep = ms_l < cut
+                    ms_l, mu_l = ms_l[keep], mu_l[keep]
+                parts_s.append(ms_l)
+                parts_w.append(mu_l * (sz / 100.0))
+            ss = np.concatenate(parts_s) - s0
+            ww = np.concatenate(parts_w)
+        else:
+            ss = np.concatenate([T["mtm_s"][l] for l in labs]) - s0
+            ww = np.concatenate([T["mtm_u"][l] * (sz / 100.0) for l, sz in zip(labs, sizes)])
         ok = (ss >= 0) & (ss < L)
         unreal = np.bincount(ss[ok], weights=ww[ok], minlength=L)[:L]
     real = cash_a + etf_val + commit_a
@@ -305,7 +407,8 @@ def run_daily(T, slots, ordinal, per_name=True, etf=None, sleeves=(), span=None)
                 taken=tk, sizes=np.array(sizes), skip_slot=skip_slot, skip_name=skip_name,
                 skip_fund=skip_fund, eq=eq, real=real, s0=s0, s1=s1, sleeves=sleeve_log,
                 units_end=float(units_a[-1]), yrs=yrs, etf_val=etf_val, cash=cash_a,
-                etf_bought=bought, etf_sold=sold)
+                etf_bought=bought, etf_sold=sold, n_events=n_events, ev_log=ev_log,
+                evicted=evicted, rets=np.array(rets_eff))
 
 
 def empty_table(span):
