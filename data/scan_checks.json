@@ -2,127 +2,6 @@
  "version": 1,
  "runs": [
   {
-   "checked_at": "2026-11-13 22:53:46",
-   "session_date": "2026-11-13",
-   "scan_time": "2026-11-13 22:53:46",
-   "status": "fail",
-   "rows": 44,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
-   "checked_at": "2026-11-14 00:54:23",
-   "session_date": "2026-11-13",
-   "scan_time": "2026-11-14 00:54:22",
-   "status": "fail",
-   "rows": 44,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
-   "checked_at": "2026-11-14 01:38:26",
-   "session_date": "2026-11-13",
-   "scan_time": "2026-11-14 01:38:25",
-   "status": "fail",
-   "rows": 44,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "template",
-    "ALL": "gemini",
-    "TSE": "template"
-   }
-  },
-  {
-   "checked_at": "2026-11-16 15:09:40",
-   "session_date": "2026-11-16",
-   "scan_time": "2026-11-16 15:09:40",
-   "status": "fail",
-   "rows": 42,
-   "errors": 1,
-   "warnings": 1,
-   "codes": [
-    "close_outside_range",
-    "tracked_close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
-   "checked_at": "2026-11-16 15:29:14",
-   "session_date": "2026-11-16",
-   "scan_time": "2026-11-16 15:29:14",
-   "status": "fail",
-   "rows": 42,
-   "errors": 1,
-   "warnings": 1,
-   "codes": [
-    "close_outside_range",
-    "tracked_close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
-   "checked_at": "2026-11-16 16:50:38",
-   "session_date": "2026-11-16",
-   "scan_time": "2026-11-16 16:50:38",
-   "status": "fail",
-   "rows": 43,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
-   "checked_at": "2026-11-16 18:09:27",
-   "session_date": "2026-11-16",
-   "scan_time": "2026-11-16 18:09:27",
-   "status": "fail",
-   "rows": 43,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
    "checked_at": "2026-11-16 19:28:14",
    "session_date": "2026-11-16",
    "scan_time": "2026-11-16 19:28:14",
@@ -1015,6 +894,140 @@
    "errors": 0,
    "warnings": 0,
    "codes": [],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-10 18:20:26",
+   "session_date": "2026-12-10",
+   "scan_time": "2026-12-10 18:20:25",
+   "status": "warn",
+   "rows": 38,
+   "errors": 0,
+   "warnings": 2,
+   "codes": [
+    "quotes_gap_row_ended",
+    "row_stale"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "template"
+   }
+  },
+  {
+   "checked_at": "2026-12-11 15:03:54",
+   "session_date": "2026-12-11",
+   "scan_time": "2026-12-11 15:03:53",
+   "status": "warn",
+   "rows": 35,
+   "errors": 0,
+   "warnings": 1,
+   "codes": [
+    "tracked_close_outside_range"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-14 18:05:23",
+   "session_date": "2026-12-14",
+   "scan_time": "2026-12-14 18:05:23",
+   "status": "warn",
+   "rows": 36,
+   "errors": 0,
+   "warnings": 1,
+   "codes": [
+    "events_source_failed"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-15 15:08:05",
+   "session_date": "2026-12-15",
+   "scan_time": "2026-12-15 15:08:04",
+   "status": "warn",
+   "rows": 21,
+   "errors": 0,
+   "warnings": 2,
+   "codes": [
+    "close_outside_range",
+    "feed_degraded"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-15 15:30:48",
+   "session_date": "2026-12-15",
+   "scan_time": "2026-12-15 15:30:47",
+   "status": "warn",
+   "rows": 35,
+   "errors": 0,
+   "warnings": 1,
+   "codes": [
+    "close_outside_range"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-16 15:08:49",
+   "session_date": "2026-12-16",
+   "scan_time": "2026-12-16 15:08:48",
+   "status": "warn",
+   "rows": 34,
+   "errors": 0,
+   "warnings": 4,
+   "codes": [
+    "close_outside_range",
+    "events_source_failed",
+    "quotes_gap_row_ended",
+    "row_stale"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-17 15:07:55",
+   "session_date": "2026-12-17",
+   "scan_time": "2026-12-17 15:07:54",
+   "status": "warn",
+   "rows": 33,
+   "errors": 0,
+   "warnings": 5,
+   "codes": [
+    "close_outside_range",
+    "events_source_failed",
+    "quotes_gap_row_ended",
+    "row_stale",
+    "tracked_close_outside_range"
+   ],
    "error_sig": {},
    "report_sources": {
     "OTC": "gemini",
