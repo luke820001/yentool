@@ -2,24 +2,6 @@
  "version": 1,
  "runs": [
   {
-   "checked_at": "2026-11-16 19:28:14",
-   "session_date": "2026-11-16",
-   "scan_time": "2026-11-16 19:28:14",
-   "status": "fail",
-   "rows": 43,
-   "errors": 1,
-   "warnings": 1,
-   "codes": [
-    "altered_feed_failed",
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "gemini",
-    "TSE": "gemini"
-   }
-  },
-  {
    "checked_at": "2026-11-16 19:33:08",
    "session_date": "2026-11-16",
    "scan_time": "2026-11-16 19:33:08",
@@ -1026,6 +1008,26 @@
     "events_source_failed",
     "quotes_gap_row_ended",
     "row_stale",
+    "tracked_close_outside_range"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "OTC": "gemini",
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-18 15:05:43",
+   "session_date": "2026-12-18",
+   "scan_time": "2026-12-18 15:05:42",
+   "status": "warn",
+   "rows": 34,
+   "errors": 0,
+   "warnings": 3,
+   "codes": [
+    "altered_feed_failed",
+    "events_source_failed",
     "tracked_close_outside_range"
    ],
    "error_sig": {},
