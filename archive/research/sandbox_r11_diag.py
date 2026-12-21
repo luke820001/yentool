@@ -144,6 +144,34 @@ def stale_marks(st, run):
     return dict(session_name_pairs_without_bar=pairs, longest_gap_sessions=longest)
 
 
+def keep_decomposition(st, spec, phase):
+    """Why the keep rate is low: of the names held before a rebalance, how
+    many are still eligible, pass each leg, pass all three, and rank in the
+    top keep_rank / top n (post-hoc, descriptive)."""
+    run = r11.run_sched(st, spec, phase, log=True, daily=False)
+    tot = dict(held=0, eligible=0, leg1=0, leg2=0, leg3=0, all_three=0, top_keep_rank=0, top_n=0)
+    qual_n = []
+    for sn in run["snaps"]:
+        k = run["k0"] + sn["k"]
+        sig = st.sigs[spec.thr][k]
+        rank = {i: x + 1 for x, i in enumerate(r10.rank_picks(sig, st.elig[k], 10 ** 9))}
+        qual_n.append(len(rank))
+        for i in sn["held_before"]:
+            tot["held"] += 1
+            tot["eligible"] += bool(st.elig[k][i])
+            tot["leg1"] += bool(sig["leg1"][i])
+            tot["leg2"] += bool(sig["leg2"][i])
+            tot["leg3"] += bool(sig["leg3"][i])
+            tot["all_three"] += bool(sig["qual"][i] and st.elig[k][i])
+            tot["top_keep_rank"] += bool(i in rank and rank[i] <= spec.keep_rank)
+            tot["top_n"] += bool(i in rank and rank[i] <= spec.n)
+    out = {k: v for k, v in tot.items()}
+    out["share"] = {k: (v / tot["held"] if tot["held"] else None) for k, v in tot.items()}
+    out["qualifiers_mean"] = float(np.mean(qual_n))
+    out["qualifiers_min"] = int(min(qual_n))
+    return out
+
+
 def phase_months(st, spec):
     out = {}
     for ph in r11.PHASES:
@@ -158,6 +186,7 @@ def run_diag(st):
         spec = r11.Spec(gated=gated)
         sub = dict(phase_first_months=phase_months(st, spec))
         sub["lookahead_full_ranking"] = lookahead_full_ranking(st, spec)
+        sub["keep_decomposition"] = {r11.PHASE_NAME[ph]: keep_decomposition(st, spec, ph) for ph in r11.PHASES}
         for ph in r11.PHASES:
             name = r11.PHASE_NAME[ph]
             run = r11.run_sched(st, spec, ph, log=True)
