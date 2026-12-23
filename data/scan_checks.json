@@ -2,23 +2,6 @@
  "version": 1,
  "runs": [
   {
-   "checked_at": "2026-11-17 15:08:22",
-   "session_date": "2026-11-17",
-   "scan_time": "2026-11-17 15:08:22",
-   "status": "fail",
-   "rows": 41,
-   "errors": 1,
-   "warnings": 0,
-   "codes": [
-    "close_outside_range"
-   ],
-   "report_sources": {
-    "OTC": "gemini",
-    "ALL": "template",
-    "TSE": "template"
-   }
-  },
-  {
    "checked_at": "2026-11-17 16:27:10",
    "session_date": "2026-11-17",
    "scan_time": "2026-11-17 16:27:10",
@@ -1028,6 +1011,26 @@
    "errors": 0,
    "warnings": 3,
    "codes": [
+    "events_source_failed",
+    "feed_degraded",
+    "tracked_close_outside_range"
+   ],
+   "error_sig": {},
+   "report_sources": {
+    "ALL": "gemini",
+    "TSE": "gemini"
+   }
+  },
+  {
+   "checked_at": "2026-12-23 15:48:42",
+   "session_date": "2026-12-23",
+   "scan_time": "2026-12-23 15:48:41",
+   "status": "warn",
+   "rows": 23,
+   "errors": 0,
+   "warnings": 4,
+   "codes": [
+    "altered_feed_failed",
     "events_source_failed",
     "feed_degraded",
     "tracked_close_outside_range"
