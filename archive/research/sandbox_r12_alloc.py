@@ -379,6 +379,9 @@ def cmd_hand(period="p1"):
     from sandbox_r4_p24 import arrays
     A = arrays(df, U)
     s0, s1 = int(A["day_s"][0]), int(A["day_s"][-1])
+    if period == "p2":
+        dd = data_end_dates(env)
+        s1 = max(s1, env.sidx[min(dd["calendar_last"], dd["etf_last"])])
     o, cl = etf_window(env, s0, s1)
     dates = [env.cal[s] for s in range(s0, s1 + 1)]
     years = [int(d[:4]) for d in dates]
@@ -388,7 +391,7 @@ def cmd_hand(period="p1"):
     _say("%s %s: %s .. %s, open0 %.6f close_last %.6f" % (period, scope, dates[0], dates[-1], o[0], cl[-1]))
     _say("100%% 0050: final %.6f cagr %.4f mdd %.4f" % (bh[-1], 100 * (bh[-1] ** (1 / yrs) - 1), dd_pct(bh)))
     T = b.trade_table(U, U.frame(0.0, scope))
-    r = b.run_daily(T, 5, env.ordinal)
+    r = b.run_daily(T, 5, env.ordinal, span=(s0, s1))
     mix = combine(r["eq"], o, cl, 0.5, rb)
     _say("book 5 slots slip0 rank order: final %.6f; 50/50 yearly: final %.6f mdd %.4f"
          % (r["final"], mix[-1], dd_pct(mix)))
