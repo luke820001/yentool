@@ -2262,13 +2262,13 @@
     "conf_mops_tse": {"as_of":"2026-12-30","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":true,"rows":557,"stale":false},
     "exdiv_otc": {"as_of":"2026-12-30","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":28,"stale":false},
     "exdiv_tse": {"as_of":"2026-12-30","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":18,"stale":false},
-    "news_otc": {"as_of":"2026-12-29","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":14,"stale":false},
-    "news_tse": {"as_of":"2026-12-29","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":8,"stale":false},
-    "revenue_mops_otc": {"as_of":"2026-12-10","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":true,"rows":0,"skipped":"openapi current","stale":false},
-    "revenue_mops_tse": {"as_of":"2026-12-11","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":true,"rows":0,"skipped":"openapi current","stale":false},
+    "news_otc": {"as_of":"2026-12-29","attempted_at":"2026-12-30 16:15","error":null,"fetched_at":"2026-12-30 16:15","ok":true,"optional":false,"rows":14,"stale":false},
+    "news_tse": {"as_of":"2026-12-29","attempted_at":"2026-12-30 16:15","error":null,"fetched_at":"2026-12-30 16:15","ok":true,"optional":false,"rows":8,"stale":false},
+    "revenue_mops_otc": {"as_of":"2026-12-10","attempted_at":"2026-12-30 16:15","error":null,"fetched_at":"2026-12-30 16:15","ok":true,"optional":true,"rows":0,"skipped":"openapi current","stale":false},
+    "revenue_mops_tse": {"as_of":"2026-12-11","attempted_at":"2026-12-30 16:15","error":null,"fetched_at":"2026-12-30 16:15","ok":true,"optional":true,"rows":0,"skipped":"openapi current","stale":false},
     "revenue_otc": {"as_of":"2026-12-17","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":900,"stale":false},
     "revenue_tse": {"as_of":"2026-12-17","attempted_at":"2026-12-30 15:04","error":null,"fetched_at":"2026-12-30 15:04","ok":true,"optional":false,"rows":1090,"stale":false}
   },
-  "updated_at": "2026-12-30 15:04",
+  "updated_at": "2026-12-30 16:15",
   "version": 1
 }
